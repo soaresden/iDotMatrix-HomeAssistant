@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { Window } from "happy-dom";
 
 const window = new Window({ url: "http://localhost" });
-for (const key of ["window", "document", "customElements", "HTMLElement", "Element", "Node", "Event", "sessionStorage", "navigator"]) {
+for (const key of ["window", "document", "customElements", "HTMLElement", "Element", "Node", "Event", "sessionStorage", "localStorage", "navigator"]) {
   Object.defineProperty(globalThis, key, { value: key === "window" ? window : window[key], configurable: true, writable: true });
 }
 await import("../../custom_components/idotmatrix/www/idotmatrix-studio.js");
@@ -17,7 +17,9 @@ afterEach(() => {
 });
 
 /** The panel against a fake Home Assistant: one original filed in « Chats », one empty folder. */
-async function studio(extra = {}) {
+// It opens on the gallery, as most tests start there (the panel itself opens on the Cadre screen).
+async function studio(extra = {}, { tab = "gallery" } = {}) {
+  if (tab) sessionStorage.setItem("idotmatrix-studio-tab", tab);
   const synced = [];
   const calls = [];
   const replies = {
@@ -104,8 +106,71 @@ test("after a reload (phone file picker, low memory) the panel reopens the same 
   first.$('nav button[data-tab="workspace"]').click();
   await wait();
   first.panel.remove();
-  const { $ } = await studio();
+  const { $ } = await studio({}, { tab: null });
   assert.equal($("nav button.on").dataset.tab, "workspace");
+  assert.equal($(".spaces button.cur").dataset.space, "images");
+});
+
+test("five spaces: the panel opens on the Cadre screen, Images holds the gallery, the Atelier and the Store", async () => {
+  const { $, panel } = await studio({}, { tab: null });
+  const spaces = [...panel.shadowRoot.querySelectorAll(".spaces button")].map((b) => b.dataset.space);
+  assert.deepEqual(spaces, ["home", "images", "programs", "weather", "settings"]);
+  assert.equal(panel.state.tab, "home");
+  assert.equal($(".subnav").hidden, true);  // one view only: no sub-tabs
+  $('.spaces button[data-space="images"]').click();
+  await wait();
+  assert.equal(panel.state.tab, "gallery");
+  const shown = [...panel.shadowRoot.querySelectorAll(".subnav button")].filter((b) => !b.hidden).map((b) => b.dataset.tab);
+  assert.deepEqual(shown, ["gallery", "workspace", "store"]);
+  $('.subnav button[data-tab="workspace"]').click();
+  await wait();
+  $('.spaces button[data-space="settings"]').click();
+  await wait();
+  assert.equal(panel.state.tab, "config");
+  // Back to Images: the view last shown there.
+  $('.spaces button[data-space="images"]').click();
+  await wait();
+  assert.equal(panel.state.tab, "workspace");
+  assert.equal($(".spaces button.cur").dataset.space, "images");
+});
+
+test("the Cadre screen: today's slots, an ensemble started by hand, Planning again, the brightness", async () => {
+  const weekday = (new Date().getDay() + 6) % 7;
+  const blocks = [
+    { from: "09:00", to: "11:15", action: "routine", routine_id: "r1", days: null, brightness: 50 },
+    { from: "07:45", to: "09:00", action: "routine", routine_id: "w", days: [(weekday + 1) % 7] },
+    { from: "23:00", to: "07:00", action: "off", routine_id: null, days: null },
+    { from: "12:00", to: "13:00", action: "routine", routine_id: "r1", days: null, enabled: false },
+  ];
+  let schedule = { enabled: false, blocks, gaps: "off" };
+  const { $, panel, calls } = await studio({
+    "idotmatrix/studio/routines": { routines: [{ id: "r1", name: "Violin", files: ["a.gif"], interval: 300, order: "random", mode: "ha" },
+      { id: "w", name: "Météo", files: [], interval: 1800, mode: "weather", weather: {} }], status: {} },
+    "idotmatrix/studio/status": () => ({ display: "Cadre", displays: [], connected: true, screen_on: true, routine: {}, brightness: 60,
+      schedule: structuredClone(schedule), schedule_status: { enabled: schedule.enabled } }),
+    "idotmatrix/studio/schedule_save": (msg) => { schedule = msg.schedule; return { enabled: schedule.enabled }; },
+    "idotmatrix/studio/routine_start": (msg) => ({ active: msg.routine_id, state: "starting" }),
+  }, { tab: null });
+  await wait(400);
+  // Today only: the slot of another day and the one switched off stay out; in order of their start.
+  const rows = [...panel.shadowRoot.querySelectorAll("#hday .hrow")].map((r) => r.textContent.replace(/\s+/g, " ").trim());
+  assert.deepEqual(rows, ["09:00 – 11:15 ▶ Violin☀ 50 %", "23:00 – 07:00 🌙 Écran éteint"]);
+  assert.match($("#hday").textContent, /En ✋ Manuel, ces plages attendent/);
+  assert.equal($("#hbright").value, "60");
+  $('#hrun [data-run="r1"]').click();
+  await wait(50);
+  assert.equal(calls.findLast((c) => c.type === "idotmatrix/studio/routine_start").routine_id, "r1");
+  $('.home .modebtn[data-mode="plan"]').click();
+  await wait(400);
+  assert.equal(calls.findLast((c) => c.type === "idotmatrix/studio/schedule_save").schedule.enabled, true);
+  assert.equal(calls.findLast((c) => c.type === "idotmatrix/studio/schedule_save").schedule.blocks.length, 4);
+  assert.ok($('.home .modebtn[data-mode="plan"]').classList.contains("on"));
+  const bright = $("#hbright");
+  bright.value = "35";
+  bright.dispatchEvent(new Event("change"));
+  await wait(50);
+  assert.equal(calls.findLast((c) => c.type === "idotmatrix/studio/brightness").percent, 35);
+  assert.equal(panel.state.status.brightness, 35);
 });
 
 test("deleting moves to a shared trash that restores everything; nothing clears the whole workspace", async () => {
@@ -354,6 +419,70 @@ test("schedule blocks can keep to some days, and the strip shows one day", async
   $('#sdays [data-day="*"]').click();
   for (const wd of [4, 5]) row().querySelector(`[data-wd="${wd}"]`).click();  // none chosen: every day again
   assert.equal(panel._sched.blocks[0].days, null);
+});
+
+test("a slot switched off ticks again: the planning's click handler never cancels the click", async () => {
+  const blocks = [{ from: "09:00", to: "11:15", action: "routine", routine_id: "r1", days: null, enabled: false }];
+  const { $, panel, calls } = await studio({
+    "idotmatrix/studio/routines": { routines: [{ id: "r1", name: "Violin", files: ["a.gif"], interval: 300, order: "random", mode: "ha" }], status: {} },
+    "idotmatrix/studio/status": { display: "Cadre", displays: [], connected: true, screen_on: true, routine: {},
+      schedule: { enabled: true, blocks, gaps: "off" }, schedule_status: { enabled: true } },
+  });
+  await wait(300);
+  $('nav button[data-tab="routines"]').click();
+  await wait(300);
+  const box = $('.srow[data-i="0"] input[data-k="enabled"]');
+  assert.equal(box.checked, false);
+  // A browser cancels the click (the box does not tick) when an onclick handler returns false.
+  assert.notEqual($("#sblocks").onclick({ target: box }), false);
+  box.click();
+  assert.equal(panel._sched.blocks[0].enabled, undefined);
+  await wait(1000);
+  assert.equal(calls.findLast((c) => c.type === "idotmatrix/studio/schedule_save").schedule.blocks[0].enabled, undefined);
+});
+
+test("a slot's priority and brightness wait behind its ⋯ button, which says what is set", async () => {
+  const blocks = [{ from: "09:00", to: "11:15", action: "routine", routine_id: "r1", days: null, brightness: 50 },
+    { from: "23:00", to: "07:00", action: "off", routine_id: null, days: null }];
+  const { $, panel, calls } = await studio({
+    "idotmatrix/studio/routines": { routines: [{ id: "r1", name: "Violin", files: ["a.gif"], interval: 300, order: "random", mode: "ha" }], status: {} },
+    "idotmatrix/studio/status": { display: "Cadre", displays: [], connected: true, screen_on: true, routine: {},
+      schedule: { enabled: true, blocks, gaps: "off" }, schedule_status: { enabled: true } },
+  });
+  $('nav button[data-tab="routines"]').click();
+  await wait(300);
+  const row = () => $('.srow[data-i="0"]');
+  assert.match(row().querySelector("[data-more]").textContent, /☀ 50 %/);
+  assert.equal(row().classList.contains("open"), false);
+  row().querySelector("[data-more]").click();
+  assert.equal(row().classList.contains("open"), true);
+  // Still open after an edit redraws the rows.
+  const priority = row().querySelector('select[data-k="priority"]');
+  priority.value = "2";
+  priority.dispatchEvent(new Event("change", { bubbles: true }));
+  assert.equal(row().classList.contains("open"), true);
+  assert.match(row().querySelector("[data-more]").textContent, /⬆/);
+  await wait(1000);
+  assert.equal(calls.findLast((c) => c.type === "idotmatrix/studio/schedule_save").schedule.blocks[0].priority, 2);
+  // Also after the status comes back from Home Assistant.
+  panel._schedDirty = false;
+  panel._drawSchedule();
+  assert.equal(row().classList.contains("open"), true);
+  assert.equal($('.srow[data-i="1"] select[data-k="brightness"]'), null);  // an « off » slot sets no brightness
+});
+
+test("expert mode is a switch kept in this browser", async () => {
+  const { $, panel } = await studio({}, { tab: "config" });
+  assert.equal(panel.hasAttribute("expert"), false);
+  const box = $("input[data-expert]");
+  box.checked = true;
+  box.dispatchEvent(new Event("change", { bubbles: true }));
+  assert.equal(panel.hasAttribute("expert"), true);
+  assert.equal(localStorage.getItem("idotmatrix-studio-expert"), "1");
+  box.checked = false;
+  box.dispatchEvent(new Event("change", { bubbles: true }));
+  assert.equal(panel.hasAttribute("expert"), false);
+  localStorage.removeItem("idotmatrix-studio-expert");
 });
 
 test("Planning or Manuel: an ensemble switched On by hand plays now and the planning waits", async () => {
@@ -1042,6 +1171,28 @@ test("Météo: the tab previews Home Assistant's weather and saves its options a
   assert.deepEqual([saved.mode, saved.interval, saved.files], ["weather", 1800, []]);
   assert.equal(saved.weather.profiles[0].zone, "zone.travail");
   assert.equal(calls.findLast((c) => c.type === "idotmatrix/studio/routine_start").routine_id, saved.id);
+});
+
+test("Météo: the time format shows what it gives, and warns when the minutes are missing", async () => {
+  const { $ } = await studio({
+    "idotmatrix/studio/routines": { routines: [], status: {} },
+    "idotmatrix/studio/weather_sources": WEATHER_SOURCES,
+    "idotmatrix/studio/weather_preview": PREVIEW,
+  });
+  $('nav button[data-tab="weather"]').click();
+  await wait(50);
+  assert.equal($("#wtcheck").textContent, "");
+  const field = $("#wtformat");
+  // hh is the hour in 12 h, not the minutes: the user's « HH:hh:ss » showed 08:08:09 at 8:22.
+  field.value = "HH:hh:ss";
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  assert.match($("#wtcheck").textContent, /^→ \d\d:\d\d:\d\d ⚠ sans les minutes \(mm\)$/);
+  assert.ok($("#wtcheck").classList.contains("error"));
+  field.value = "HH:mm:ss";
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  const now = new Date();
+  assert.match($("#wtcheck").textContent, new RegExp(`^→ ${String(now.getHours()).padStart(2, "0")}:\\d\\d:\\d\\d$`));
+  assert.ok(!$("#wtcheck").classList.contains("error"));
 });
 
 test("Météo: each screen its own city — changing it on a copy leaves the first one alone; the strip's 4 hours", async () => {

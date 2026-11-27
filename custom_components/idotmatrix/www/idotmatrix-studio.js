@@ -17,6 +17,8 @@ const SLIDERS = [
   ["sharpen", "Netteté", 0, 2, 0.05],
   ["black_level", "Seuil du noir", 0, 80, 1],
 ];
+// Sliders shown in expert mode only (or once moved off their default).
+const RARE_SLIDERS = new Set(["gamma", "sharpen", "black_level"]);
 const HINTS = {
   speed: "Vitesse de lecture du GIF final (et de l'aperçu de la source)",
   sharpen: "Rend les contours plus nets une fois l'image réduite à 64×64",
@@ -48,7 +50,7 @@ const renderOf = (o) => RENDERS.find((r) => RENDER_KEYS.every((k) => (r[k] || 0)
   : k === "merge_similar" ? o[k] !== false : o[k]) || 0)))?.key || "custom";
 // Commands acting on one display: they go to the display picked in the status bar.
 const PER_DISPLAY = new Set(["info", "display", "live", "routines", "routine_start", "routine_next", "routine_stop",
-  "status", "screen", "schedule_save", "weather_preview", "store_list", "store_item", "store_import"].map((name) => `idotmatrix/studio/${name}`));
+  "status", "screen", "brightness", "schedule_save", "weather_preview", "store_list", "store_item", "store_import"].map((name) => `idotmatrix/studio/${name}`));
 // The official app's store tabs (the server names them in Chinese, see gif_store.py).
 const STORE_GROUPS = [["daily", "Quotidien"], ["emoji", "Émotions"], ["holiday", "Fêtes"], ["creative", "Créatif"], ["business", "Pro"]];
 // The weather clock's minute sends (not files: no bar, no message for them).
@@ -91,6 +93,13 @@ const PRIORITIES = [[2, "⬆ haute"], [1, "normale"], [0, "⬇ basse"]];
 const SLOT_BRIGHTNESS = [5, 10, 20, 35, 50, 75, 100];
 const blockMinutes = (b) => ((toMinutes(b.to) - toMinutes(b.from) + 1440) % 1440) || 1440;
 const outranks = (a, i, b, j) => ((b.priority ?? 1) - (a.priority ?? 1)) || (blockMinutes(a) - blockMinutes(b)) || (i - j);
+// The time as a Météo format writes it (meteo.py's format_time).
+const formatTime = (fmt, now = new Date()) => {
+  const hour = now.getHours(), twelve = hour % 12 || 12, two = (n) => String(n).padStart(2, "0");
+  const values = { HH: two(hour), H: String(hour), hh: two(twelve), h: String(twelve), mm: two(now.getMinutes()),
+    ss: two(now.getSeconds()), tt: hour < 12 ? "AM" : "PM" };
+  return fmt.replace(/HH|H|hh|h|mm|ss|tt/g, (code) => values[code]);
+};
 const fromMinutes = (m) => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 const LIVE_INTERVAL_MS = 250;  // stills offered to the display while playing live (it takes what it can)
 const VIDEO_SECONDS = 8;      // default clip length taken from a video
@@ -108,10 +117,34 @@ const STYLE = `
   header h1 { font-size: 20px; font-weight: 400; margin: 0; flex: 1; white-space: nowrap; }
   header .menu { display: none; background: none; border: 0; color: inherit; font-size: 22px; padding: 6px; cursor: pointer; }
   :host([narrow]) header .menu { display: block; }
-  .tabs { display: flex; }
-  .tabs button { background: none; border: 0; color: inherit; font: inherit; padding: 8px 12px; height: 52px;
-    opacity: .7; cursor: pointer; border-bottom: 3px solid transparent; white-space: nowrap; }
-  .tabs button.on { opacity: 1; border-color: currentColor; }
+  .spaces { display: flex; }
+  .spaces button { background: none; border: 0; color: inherit; font: inherit; padding: 8px 12px; height: 52px;
+    opacity: .7; cursor: pointer; border-bottom: 3px solid transparent; white-space: nowrap; display: flex; gap: 6px; align-items: center; }
+  .spaces button.cur { opacity: 1; border-color: currentColor; }
+  .subnav { display: flex; gap: 6px; padding: 6px 16px; overflow-x: auto; background: var(--card-background-color);
+    border-bottom: 1px solid var(--divider-color); }
+  .subnav[hidden], .subnav button[hidden] { display: none; }
+  .subnav button { flex: none; border: 1px solid var(--divider-color); background: none; color: inherit; font: inherit;
+    font-size: 13px; border-radius: 16px; padding: 5px 14px; cursor: pointer; white-space: nowrap; }
+  .subnav button.on { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: var(--primary-color); }
+  .status .sacts { align-items: center; }
+  .sbright { display: inline-flex; align-items: center; gap: 4px; font-size: 14px; color: var(--secondary-text-color); }
+  .sbright input { width: 90px; }
+  :host([tab="home"]) .status .upnext { display: none; }
+  /* Rare settings (.adv) show in expert mode only. */
+  :host(:not([expert])) .adv { display: none !important; }
+  .expert-toggle { font-size: 13px; }
+  .home { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 12px; align-items: start; }
+  .home .card { display: flex; flex-direction: column; gap: 8px; }
+  .home .hnow { flex-direction: row; gap: 14px; align-items: flex-start; }
+  .home .hprev { width: 128px; height: 128px; flex: none; border-radius: 8px; background: #000; image-rendering: pixelated; object-fit: contain; }
+  .home .hrow { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-top: 1px solid var(--divider-color); font-size: 14px; }
+  .home .hrow:first-child { border-top: 0; }
+  .home .hrow.now { font-weight: 600; }
+  .home .hrow .when { font-variant-numeric: tabular-nums; min-width: 104px; }
+  .home .hrun { display: flex; flex-wrap: wrap; gap: 6px; }
+  .home .bright { display: flex; gap: 10px; align-items: center; }
+  .home .bright input { flex: 1; }
   .status { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 2px 12px;
     padding: 6px 16px; background: var(--card-background-color); border-bottom: 1px solid var(--divider-color); }
   .status .sprev { width: 44px; height: 44px; border-radius: 6px; background: #000; image-rendering: pixelated;
@@ -158,12 +191,23 @@ const STYLE = `
   .pill.off { background: #263238; color: #cfd8dc; }
   main { padding: 16px; margin: 0 auto; box-sizing: border-box; }
   @media (max-width: 600px) {
-    header { padding: 0 4px 0 8px; gap: 4px; }
-    header h1 { display: none; }
-    .tabs { flex: 1; justify-content: space-around; }
-    .tabs button { padding: 8px 6px; }
+    header { padding: 0 4px 0 8px; gap: 4px; height: 44px; }
+    header h1 { font-size: 18px; }
+    /* On a phone the spaces sit at the bottom of the screen, as in an app. */
+    .spaces { position: fixed; left: 0; right: 0; bottom: 0; z-index: 8; justify-content: space-around;
+      background: var(--app-header-background-color, var(--primary-color)); padding-bottom: env(safe-area-inset-bottom, 0);
+      box-shadow: 0 -2px 6px rgba(0,0,0,.25); }
+    .spaces button { flex: 1; flex-direction: column; gap: 0; height: 58px; padding: 4px 2px; font-size: 11px;
+      border-bottom: 0; border-top: 3px solid transparent; }
+    .spaces button.cur { border-color: currentColor; }
+    .spaces button .si { font-size: 20px; line-height: 1.2; }
+    .subnav { padding: 6px 10px; }
     .status { padding: 6px 10px; gap: 2px 8px; }
-    main { padding: 10px; }
+    .sbright { display: none; }
+    main { padding: 10px 10px 78px; }
+    .home .hprev { width: 96px; height: 96px; }
+    /* A long hint beside buttons gets its own line instead of a thin column. */
+    .toolbar > .muted.grow, .row > .muted.grow { flex-basis: 100%; }
     .controls label.slider { grid-template-columns: 84px 1fr 38px; gap: 6px; }
     .grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
   }
@@ -196,7 +240,8 @@ const STYLE = `
     background: none; border: 0; padding: 2px 4px; cursor: pointer; opacity: .55; }
   .item .check:hover, .item.selected .check { opacity: 1; }
   .item .badges { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 2px; }
-  .chips { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 10px; }
+  .chips { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 10px; align-items: center; }
+  .chips > .muted { white-space: nowrap; }
   details.menu { display: inline-flex; flex: 0 0 auto; }
   details.menu > summary { list-style: none; cursor: pointer; }
   details.menu > summary::-webkit-details-marker { display: none; }
@@ -243,7 +288,7 @@ const STYLE = `
   }
   .ledmini, .ledmini[hidden] { display: none; }
   @media (max-width: 800px) {
-    .ledmini { display: block; position: fixed; right: 10px; bottom: 10px; z-index: 6; width: 104px; height: 104px;
+    .ledmini { display: block; position: fixed; right: 10px; bottom: 74px; z-index: 6; width: 104px; height: 104px;
       border-radius: 8px; background: #000; box-shadow: 0 2px 10px rgba(0,0,0,.6); border: 1px solid var(--divider-color); }
     .ledmini[hidden] { display: none; }
   }
@@ -314,6 +359,11 @@ const STYLE = `
   .srow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 2px; border-top: 1px solid var(--divider-color); }
   .srow.flash { background: var(--secondary-background-color); }
   .srow select { flex: 1 1 150px; min-width: 0; }
+  /* The rare settings of a slot (priority, brightness) wait behind its ⋯ button. */
+  .srow .sadv { display: none; gap: 6px; flex: 1 1 100%; padding: 2px 0 4px 26px; align-items: center; }
+  .srow.open .sadv { display: flex; flex-wrap: wrap; }
+  .srow .sadv select { flex: 0 1 180px; }
+  .srow .smore { white-space: nowrap; font-size: 13px; }
   .swatch { width: 12px; height: 12px; border-radius: 3px; flex: none; }
   .routine-status { padding: 0 0 6px 34px; }
   .routine-editor .row b { margin-right: 4px; }
@@ -1382,6 +1432,23 @@ const studioStore = {
 };
 
 const TAB_KEY = "idotmatrix-studio-tab";
+// What « + Ajouter » and a drop take: images, GIFs, and the videos a browser or the Pi can read.
+const MEDIA_ACCEPT = "image/*,video/*,.avi,.mkv,.wmv,.flv,.mpg,.mpeg,.vob,.ts,.mts,.m2ts,.divx,.3gp,.asf";
+const EXPERT_KEY = "idotmatrix-studio-expert";  // rare settings shown (per browser)
+// The panel's spaces (its top tabs) and the views inside each one (its sub-tabs).
+const SPACES = [
+  { id: "home", icon: "📺", label: "Cadre", title: "Ce qui passe, qui décide, la luminosité", tabs: [["home", "Cadre"]] },
+  { id: "images", icon: "🖼", label: "Images", title: "Tes GIF, l'atelier pour en faire, le Store",
+    tabs: [["gallery", "🖼 Mes GIF"], ["workspace", "✂ Atelier"], ["store", "🛍 Store"]] },
+  { id: "programs", icon: "📅", label: "Programmes", title: "Le planning de la journée et les ensembles de GIF",
+    tabs: [["routines", "Programmes"]] },
+  { id: "weather", icon: "🌤", label: "Météo", title: "L'heure et la météo de la journée sur le cadre", tabs: [["weather", "Météo"]] },
+  { id: "settings", icon: "⚙", label: "Réglages", title: "Cet appareil, ce qui est en cours, le journal",
+    tabs: [["config", "⚙ Cet appareil"], ["queue", "⏳ En cours"], ["log", "📜 Journal"]] },
+];
+// The editor belongs to Images (it opens from the Atelier and the gallery).
+const spaceOf = (tab) => SPACES.find((space) => space.tabs.some(([id]) => id === tab)) || SPACES[1];
+const TABS = SPACES.flatMap((space) => space.tabs.map(([id]) => id));
 const newId = (prefix = "c") => `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
 
@@ -1418,12 +1485,14 @@ class IDotMatrixStudio extends HTMLElement {
     this.shadowRoot.innerHTML = `<style>${STYLE}</style>
       <div class="top">
         <header><button class="menu" title="Menu">☰</button><h1>Pixel Studio</h1>
-          <nav class="tabs"><button data-tab="gallery">Galerie</button><button data-tab="store">Store</button><button data-tab="workspace">Atelier</button><button data-tab="routines">Routines</button><button data-tab="weather" title="L'heure et la météo de la journée sur le cadre">Météo</button><button data-tab="queue" title="Ce qui se passe sur le Pi et dans ce navigateur">⏳</button><button data-tab="log" title="Journal : tout ce qui s'est passé, à copier pour analyse">📜</button><button data-tab="config" title="Réglages de ce navigateur">⚙</button></nav>
+          <nav class="spaces">${SPACES.map((space) => `<button data-space="${space.id}" title="${space.title}"><span class="si">${space.icon}</span><span class="sl">${space.label}</span></button>`).join("")}</nav>
         </header>
+        <nav class="tabs subnav">${SPACES.flatMap((space) => space.tabs.map(([id, label]) => `<button data-tab="${id}">${label}</button>`)).join("")}</nav>
         <section class="status" title="État du cadre">
           <img class="sprev none" alt="">
           <div class="sline" id="sline1"><span><span class="dot"></span>Connexion…</span></div>
-          <div class="sacts"></div>
+          <div class="sacts"><span class="sbtns"></span>
+            <label class="sbright" title="Luminosité du cadre">☀<input type="range" id="sbright" min="5" max="100" step="5"></label></div>
           <div class="sline2" id="sline2"></div>
           <div class="upnext" id="supnext"></div>
           <div class="work"></div>
@@ -1431,10 +1500,34 @@ class IDotMatrixStudio extends HTMLElement {
           <div class="transfer"></div>
         </section>
       </div><main></main>`;
-    this.shadowRoot.querySelector("nav").addEventListener("click", (ev) => {
-      const tab = ev.target.closest("button[data-tab]");
-      if (tab) this._show(tab.dataset.tab);
+    this._spaceTab = {};  // the view last shown in each space
+    // Files dropped anywhere on the page go to the Atelier.
+    const main = this.shadowRoot.querySelector("main");
+    main.ondragover = (ev) => { if ([...(ev.dataTransfer?.types || [])].includes("Files")) { ev.preventDefault(); main.classList.add("over"); } };
+    main.ondragleave = (ev) => { if (ev.target === main) main.classList.remove("over"); };
+    main.ondrop = (ev) => {
+      main.classList.remove("over");
+      if (!ev.dataTransfer?.files.length || this.state.tab === "editor") return;
+      ev.preventDefault();
+      this._addFilesHere([...ev.dataTransfer.files]);
+    };
+    try { this.toggleAttribute("expert", localStorage.getItem(EXPERT_KEY) === "1"); } catch (_err) { /* storage off */ }
+    // The expert toggles (Réglages, Météo): caught first, so a form around them does not take them for one of its fields.
+    this.shadowRoot.addEventListener("change", (ev) => {
+      if (!ev.target.matches?.("input[data-expert]")) return;
+      ev.stopPropagation();
+      this._setExpert(ev.target.checked);
+    }, true);
+    this.shadowRoot.querySelector(".top").addEventListener("click", (ev) => {
+      const tab = ev.target.closest("nav button[data-tab]");
+      if (tab) { this._show(tab.dataset.tab); return; }
+      const space = ev.target.closest("nav button[data-space]");
+      if (!space) return;
+      const tabs = SPACES.find((one) => one.id === space.dataset.space).tabs.map(([id]) => id)
+        .filter((id) => this.shadowRoot.querySelector(`.subnav [data-tab="${id}"]`));
+      this._show(tabs.includes(this._spaceTab[space.dataset.space]) ? this._spaceTab[space.dataset.space] : tabs[0]);
     });
+    this.shadowRoot.querySelector("#sbright").onchange = (ev) => this._setBrightness(Number(ev.target.value));
     this.shadowRoot.querySelector(".menu").onclick = () => {
       this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true }));
     };
@@ -1462,7 +1555,7 @@ class IDotMatrixStudio extends HTMLElement {
       this._topObserver = new window.ResizeObserver(() => this.style.setProperty("--top-h", `${top.offsetHeight}px`));
       this._topObserver.observe(top);
     }
-    this.shadowRoot.querySelector("#supnext").onclick = (ev) => this._upNextClick(ev);
+    this.shadowRoot.querySelector("#supnext").onclick = (ev) => { this._upNextClick(ev); };
     this.shadowRoot.querySelector("#sline1").onchange = (ev) => {
       if (ev.target.matches(".dsel")) this._pickDisplay(ev.target.value);
     };
@@ -1503,7 +1596,7 @@ class IDotMatrixStudio extends HTMLElement {
     this._splitTrash();
     let tab = null;
     try { tab = sessionStorage.getItem(TAB_KEY); } catch (_err) { /* storage off */ }
-    this._show(["gallery", "store", "workspace", "routines", "weather", "queue", "config"].includes(tab) ? tab : "gallery");
+    this._show(TABS.includes(tab) && this.shadowRoot.querySelector(`.subnav [data-tab="${tab}"]`) ? tab : "home");
     this._refreshStatus();
     this._statusTimer = setInterval(() => this._refreshStatus(), 30000);
   }
@@ -1857,8 +1950,20 @@ class IDotMatrixStudio extends HTMLElement {
     }
     // A phone may reload the page (file picker, memory): come back to the same tab.
     try { sessionStorage.setItem(TAB_KEY, tab === "editor" ? "workspace" : tab); } catch (_err) { /* storage off */ }
-    this.shadowRoot.querySelectorAll("nav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
-    if (tab === "gallery") this._renderGallery();
+    const shown = tab === "editor" ? "workspace" : tab;
+    const space = spaceOf(shown);
+    this._spaceTab[space.id] = shown;
+    this.setAttribute("tab", tab);
+    this.shadowRoot.querySelectorAll(".spaces button").forEach((b) => b.classList.toggle("cur", b.dataset.space === space.id));
+    // Sub-tabs: only those of this space, and only when it has more than one.
+    const own = space.tabs.filter(([id]) => this.shadowRoot.querySelector(`.subnav [data-tab="${id}"]`)).length;
+    this.shadowRoot.querySelector(".subnav").hidden = own < 2;
+    this.shadowRoot.querySelectorAll(".subnav button").forEach((b) => {
+      b.hidden = !space.tabs.some(([id]) => id === b.dataset.tab);
+      b.classList.toggle("on", b.dataset.tab === shown);
+    });
+    if (tab === "home") this._renderHome();
+    else if (tab === "gallery") this._renderGallery();
     else if (tab === "workspace") this._renderWorkspace();
     else if (tab === "routines") this._renderRoutines();
     else if (tab === "weather") this._renderWeather();
@@ -1883,6 +1988,138 @@ class IDotMatrixStudio extends HTMLElement {
   /** Whether an entry of `folder` shows while `active` is the chosen folder. */
   _inSight(folder, active) { return this._showHidden || !this._hidden(folder) || (active !== null && active !== undefined && folder === active); }
 
+  // ------------------------------------------------------------------- home
+
+  /** The Cadre space: what plays, who decides, the brightness, today's slots, the ensembles to start. */
+  async _renderHome() {
+    const main = this._main();
+    main.innerHTML = `<div class="home">
+        <div class="card hnow"><img class="hprev" alt="" title="Ce qu'affiche le cadre">
+          <div class="grow" style="min-width:0"><b id="hname">…</b><div class="muted small" id="hline"></div>
+            <div class="upnext" id="hupnext"></div></div></div>
+        <div class="card"><div class="toolbar"><b class="grow">Qui décide ?</b>
+            <div class="modes"><button class="modebtn" data-mode="plan">📅 Planning</button><button class="modebtn" data-mode="manual">✋ Manuel</button></div></div>
+          <p class="muted small" id="hmode"></p>
+          <div class="bright" title="Luminosité du cadre"><span>☀ Luminosité</span>
+            <input type="range" id="hbright" min="5" max="100" step="5"><span class="small" id="hbrightv"></span></div></div>
+        <div class="card"><div class="toolbar"><b class="grow">Aujourd'hui</b>
+            <button class="act ghost small" data-go="routines">Modifier le planning</button></div><div id="hday"></div></div>
+        <div class="card"><div class="toolbar"><b class="grow">Lancer à la main</b>
+            <button class="act ghost small" data-go="routines">Gérer les ensembles</button></div>
+          <div class="hrun" id="hrun"></div><p class="muted small">Lancer un ensemble passe en ✋ Manuel ; le planning attend.</p></div>
+      </div>`;
+    main.querySelector(".home").onclick = (ev) => this._homeClick(ev);
+    const bright = main.querySelector("#hbright");
+    bright.oninput = () => { main.querySelector("#hbrightv").textContent = `${bright.value} %`; };
+    bright.onchange = () => this._setBrightness(Number(bright.value));
+    this._drawHome();
+    try {
+      const [{ routines, status }] = await Promise.all([this._ws({ type: "idotmatrix/studio/routines" }), this._galleryItems()]);
+      this.state.routines = routines;
+      this.state.routineStatus ||= status;
+    } catch (_err) { /* the status bar says what is wrong */ }
+    if (this.state.tab === "home") this._drawHome();
+  }
+
+  _drawHome() {
+    const main = this._main();
+    const hday = main.querySelector("#hday");
+    if (!hday) return;
+    const st = this.state.status || {};
+    const routine = st.routine || {};
+    const sched = st.schedule || { enabled: false, blocks: [] };
+    const now = st.schedule_status || {};
+    const routines = this.state.routines || [];
+    const big = main.querySelector(".hprev");
+    if (this._previewUrl && big.getAttribute("src") !== this._previewUrl) big.src = this._previewUrl;
+    main.querySelector("#hname").textContent = !st.screen_on || now.screen_off ? "🌙 Écran éteint"
+      : routine.active ? `▶ ${st.routine_name || "Ensemble"}` : "Rien ne tourne";
+    main.querySelector("#hline").innerHTML = routine.active ? this._routineStatusText(routine)
+      : sched.enabled ? `Planning${now.next_change ? ` · prochain changement à ${hhmm(now.next_change)}` : ""}` : "Lance un ensemble ci-dessous, ou repasse en 📅 Planning.";
+    const strip = main.querySelector("#hupnext");
+    strip.innerHTML = this._upNextHtml(routine);
+    this._fillThumbs(strip);
+    for (const button of main.querySelectorAll(".modebtn")) {
+      button.classList.toggle("on", (button.dataset.mode === "plan") === !!sched.enabled);
+    }
+    main.querySelector("#hmode").textContent = sched.enabled
+      ? "📅 Planning : les plages du jour décident ce qui passe."
+      : "✋ Manuel : tu choisis ce qui passe ; le planning est gardé et attend.";
+    const bright = main.querySelector("#hbright");
+    if (st.brightness && this.shadowRoot.activeElement !== bright) {
+      bright.value = st.brightness;
+      main.querySelector("#hbrightv").textContent = `${st.brightness} %`;
+    }
+    // Today's slots, in order of their start, the one running in bold.
+    const weekday = (new Date().getDay() + 6) % 7;
+    const name = (b) => b.action === "off" ? "🌙 Écran éteint" : (() => {
+      const r = routines.find((one) => one.id === b.routine_id);
+      return r ? `${r.mode === "weather" ? "🌤" : "▶"} ${esc(r.name)}` : "▶ ensemble supprimé";
+    })();
+    const running = now.block && !now.block.gap ? now.block : null;
+    const today = (sched.blocks || []).filter((b) => b.enabled !== false && (!b.days?.length || b.days.includes(weekday)))
+      .sort((a, b) => a.from.localeCompare(b.from));
+    hday.innerHTML = today.map((b) => {
+      const on = sched.enabled && running && running.from === b.from && running.to === b.to && running.routine_id === b.routine_id;
+      return `<div class="hrow ${on ? "now" : ""}"><span class="when">${b.from === b.to ? "toute la journée" : `${b.from} – ${b.to}`}</span>
+        <span class="grow ellipsis">${name(b)}</span>${b.brightness ? `<span class="pill">☀ ${b.brightness} %</span>` : ""}
+        ${on ? `<span class="pill">en cours</span>` : ""}</div>`;
+    }).join("") + (today.length && (sched.gaps || "off") === "off" ? `<p class="muted small">Entre les plages, l'écran est éteint.</p>` : "")
+      || `<p class="muted small">Aucune plage aujourd'hui. Le planning se règle dans 📅 Programmes.</p>`;
+    if (!sched.enabled && today.length) hday.insertAdjacentHTML("afterbegin", `<p class="muted small">En ✋ Manuel, ces plages attendent.</p>`);
+    main.querySelector("#hrun").innerHTML = routines.map((r) => {
+      const on = routine.active === r.id;
+      return `<button class="chip-btn ${on ? "on" : ""}" data-run="${esc(r.id)}" title="${on ? "Arrêter" : "Lancer maintenant"}">${on ? "■" : r.mode === "weather" ? "🌤" : "▶"} ${esc(r.name)}</button>`;
+    }).join("") || `<span class="muted small">Aucun ensemble pour l'instant.</span>`;
+  }
+
+  async _homeClick(ev) {
+    if (this._upNextClick(ev)) return;
+    const go = ev.target.closest("[data-go]");
+    if (go) { this._show(go.dataset.go); return; }
+    const run = ev.target.closest("button[data-run]");
+    if (run) {
+      run.disabled = true;
+      await this._runEnsemble(run.dataset.run, !run.classList.contains("on"));
+      return;
+    }
+    const mode = ev.target.closest(".modebtn");
+    const sched = this.state.status?.schedule;
+    if (!mode || !sched || (mode.dataset.mode === "plan") === !!sched.enabled) return;
+    try {
+      await this._ws({ type: "idotmatrix/studio/schedule_save", schedule: { ...structuredClone(sched), enabled: mode.dataset.mode === "plan" } });
+    } catch (err) {
+      this._screenError = `Planning : ${err.message || err}`;
+    }
+    this._refreshStatus();
+  }
+
+  /** Files added from any tab: the Atelier opens and reads them. */
+  _addFilesHere(files) {
+    if (!files.length) return;
+    if (this.state.tab !== "workspace") this._show("workspace");
+    this._addFiles(files);
+  }
+
+  /** Expert mode: the rare settings everywhere (kept in this browser). */
+  _setExpert(on) {
+    this.toggleAttribute("expert", on);
+    try { localStorage.setItem(EXPERT_KEY, on ? "1" : "0"); } catch (_err) { /* storage off */ }
+    for (const box of this.shadowRoot.querySelectorAll("input[data-expert]")) box.checked = on;
+  }
+
+  /** The display's brightness, from the status bar or the Cadre screen (5-100 %). */
+  async _setBrightness(percent) {
+    this._screenError = null;
+    try {
+      await this._ws({ type: "idotmatrix/studio/brightness", percent });
+      if (this.state.status) this.state.status.brightness = percent;
+    } catch (err) {
+      this._screenError = `Luminosité : ${err.message || err}`;
+    }
+    this._renderStatus();
+  }
+
   // ---------------------------------------------------------------- gallery
 
   async _renderGallery() {
@@ -1897,14 +2134,18 @@ class IDotMatrixStudio extends HTMLElement {
         <select id="gdev" title="Envoyé depuis"></select>
         <button class="act ${this.state.favoritesOnly ? "" : "ghost"} small" id="fav"
           title="${this.state.favoritesOnly ? "Afficher toute la galerie" : "N'afficher que les favoris"}">${this.state.favoritesOnly ? "★" : "☆"} Favoris</button>
-        <button class="act small" id="new">+ Ajouter</button>
+        <button class="act small" id="new" title="Ajouter des images ou des vidéos (elles arrivent dans l'Atelier)">+ Ajouter</button>
+        <input type="file" id="gfile" accept="${MEDIA_ACCEPT}" multiple hidden>
       </div>
       <div class="chips" id="gfolders"></div>
       <div class="chips" id="gcols"></div>
       <div class="selbar" id="gselbar" hidden></div></div>
       <div class="grid"></div>`;
     main.querySelector("#gkind").value = g.kind;
-    main.querySelector("#new").onclick = () => this._show("workspace");
+    // Same as the Atelier's: the files land there, where clips are cut from them.
+    const pick = main.querySelector("#gfile");
+    main.querySelector("#new").onclick = () => pick.click();
+    pick.onchange = () => this._addFilesHere([...pick.files]);
     main.querySelector("#fav").onclick = () => { this.state.favoritesOnly = !this.state.favoritesOnly; this._renderGallery(); };
     main.querySelector("#gq").oninput = (ev) => { g.q = ev.target.value; this._drawGallery(); };
     main.querySelector("#gkind").onchange = (ev) => { g.kind = ev.target.value; this._drawGallery(); };
@@ -2000,7 +2241,7 @@ class IDotMatrixStudio extends HTMLElement {
       <button class="act ghost small" data-sel="collect" title="Ajouter à cette collection (un nouveau nom la crée) ; un GIF peut être dans plusieurs collections">🗂 Ajouter</button>
       ${this.state.galleryFilter?.collection ? `<button class="act ghost small" data-sel="uncollect" title="Retirer de la collection affichée (le GIF reste dans la galerie)">➖ Retirer de la collection</button>` : ""}
       <button class="act ghost small" data-sel="fav" ${n ? "" : "disabled"}>★ Favoris</button>
-      <button class="act ghost small" data-sel="lighten" ${n ? "" : "disabled"} title="Optimiser : fusionne les images quasi identiques, n'envoie que ce qui change, garde la durée. Un GIF n'est remplacé que s'il gagne au moins un paquet Bluetooth (sinon il n'y a rien à gagner sans perte visible : seuls moins de couleurs, moins d'images ou un clip plus court l'allégeraient) ; l'ancien est gardé dans .backup">✨ Optimiser</button>
+      <button class="act ghost small adv" data-sel="lighten" ${n ? "" : "disabled"} title="Optimiser : fusionne les images quasi identiques, n'envoie que ce qui change, garde la durée. Un GIF n'est remplacé que s'il gagne au moins un paquet Bluetooth (sinon il n'y a rien à gagner sans perte visible : seuls moins de couleurs, moins d'images ou un clip plus court l'allégeraient) ; l'ancien est gardé dans .backup">✨ Optimiser</button>
       <button class="act small danger" data-sel="delete" ${n ? "" : "disabled"}>🗑 Supprimer</button>`;
   }
 
@@ -2708,6 +2949,8 @@ class IDotMatrixStudio extends HTMLElement {
         <b>Cet appareil</b>
         <div class="row"><input type="text" id="cdev" maxlength="40" value="${esc(deviceName())}" placeholder="${esc(deviceLabel())}">
           <span class="muted small grow">Nom gardé avec chaque original importé et chaque GIF envoyé depuis ce navigateur (filtre « envoyé depuis » de la galerie et de l'atelier).</span></div>
+        <div class="row"><label class="expert-toggle"><input type="checkbox" data-expert ${this.hasAttribute("expert") ? "checked" : ""}> 🧪 Mode expert</label>
+          <span class="muted small grow">Affiche partout les réglages rares : tramage, couleurs et cadence de l'éditeur, suivi, formats d'heure et de date de la Météo, Optimiser, Refaire…</span></div>
       </div>
       <div class="card" style="margin-top: 12px">
         <b>Dossiers de recherche</b>
@@ -2911,7 +3154,7 @@ class IDotMatrixStudio extends HTMLElement {
     const pending = this.clips.filter((c) => !c.pushed || c.dirty).length;
     main.innerHTML = `<div class="filterbar"><div class="toolbar">
         <button class="act" id="browse" title="Ajouter des images, GIF ou vidéos (ou glisse-les n'importe où sur la page)">+ Ajouter</button>
-        <input type="file" id="file" accept="image/*,video/*,.avi,.mkv,.wmv,.flv,.mpg,.mpeg,.vob,.ts,.mts,.m2ts,.divx,.3gp,.asf" multiple hidden>
+        <input type="file" id="file" accept="${MEDIA_ACCEPT}" multiple hidden>
         <input type="search" id="q" placeholder="Filtrer…" value="${esc(f.q)}">
         <select id="fstatus" title="État des clips">
           <option value="all">Tous les clips</option><option value="todo">À envoyer</option>
@@ -2923,7 +3166,7 @@ class IDotMatrixStudio extends HTMLElement {
         ${missing ? `<button class="act ghost small" id="relinkAll" title="Chercher les originaux absents ici dans les dossiers de recherche (⚙)">🔗 Relier (${missing})</button>` : ""}
         <span class="grow"></span>
         <button class="act" id="pushAll" ${pending ? "" : "disabled"} title="Envoyer au Pi les clips nouveaux ou modifiés">⬆ Tout envoyer (${pending})</button>
-        <button class="act ghost" id="redoAll" title="Refaire depuis leur source, en rendu Équilibré, les GIF déjà sur le Pi (ils remplacent les anciens)">♻ Refaire en Équilibré (${this._redoable().length})</button>
+        <button class="act ghost adv" id="redoAll" title="Refaire depuis leur source, en rendu Équilibré, les GIF déjà sur le Pi (ils remplacent les anciens)">♻ Refaire en Équilibré (${this._redoable().length})</button>
       </div>
       <div class="chips" id="wfolders"></div>
       <div class="muted small">${this.originals.length} original(aux) · ${this.clips.length} clip(s)${this._noHistory
@@ -2936,13 +3179,6 @@ class IDotMatrixStudio extends HTMLElement {
     const input = main.querySelector("#file");
     main.querySelector("#browse").onclick = () => input.click();
     input.onchange = () => this._addFiles([...input.files]);
-    main.ondragover = (ev) => { ev.preventDefault(); main.classList.add("over"); };
-    main.ondragleave = (ev) => { if (ev.target === main) main.classList.remove("over"); };
-    main.ondrop = (ev) => {
-      ev.preventDefault();
-      main.classList.remove("over");
-      if (ev.dataTransfer.files.length) this._addFiles([...ev.dataTransfer.files]);
-    };
     main.querySelector("#q").oninput = (ev) => { f.q = ev.target.value; this._renderTree(); };
     main.querySelector("#fstatus").onchange = (ev) => { f.status = ev.target.value; this._renderTree(); };
     main.querySelector("#fkind").onchange = (ev) => { f.kind = ev.target.value; this._renderTree(); };
@@ -3899,7 +4135,7 @@ class IDotMatrixStudio extends HTMLElement {
     const main = this._main();
     this.shadowRoot.querySelectorAll("nav button").forEach((b) => b.classList.toggle("on", b.dataset.tab === "workspace"));
     const sliders = SLIDERS.map(([key, label, min, max, step]) => `
-      <label class="slider" title="${HINTS[key] || ""}">${label}<input type="range" data-key="${key}" min="${min}" max="${max}" step="${step}" value="${o[key]}">
+      <label class="slider ${RARE_SLIDERS.has(key) && o[key] === DEFAULTS[key] ? "adv" : ""}" title="${HINTS[key] || ""}">${label}<input type="range" data-key="${key}" min="${min}" max="${max}" step="${step}" value="${o[key]}">
       <span data-out="${key}">${o[key]}</span></label>`).join("");
     const timed = w.src.kind !== "image";
     const video = w.src.kind === "video";
@@ -3917,7 +4153,7 @@ class IDotMatrixStudio extends HTMLElement {
           </select>
           <span class="muted" id="hint">Déplace le carré ; la poignée ronde ou la molette le redimensionne (en suivi : un zoom à ce moment).</span>
         </div>
-        ${timed ? `<div class="row" id="followRow">
+        ${timed ? `<div class="row ${o.follow || o.manual || o.track?.length ? "" : "adv"}" id="followRow">
           <label title="Le carré change de position au fil du temps pour suivre le sujet"><input type="checkbox" id="follow" ${o.follow ? "checked" : ""}> Suivre</label>
           <label title="Lance la vidéo et déplace ou redimensionne le carré pendant qu'elle joue : chaque instant traversé retient sa position et sa taille"><input type="checkbox" id="manualFollow" ${o.manual ? "checked" : ""}> ✋ Suivi perso</label>
           <button class="act ghost small" id="autoTrack" title="Repère ce qui bouge par rapport au décor et cale le carré dessus">🎯 Suivi auto</button>
@@ -3970,7 +4206,8 @@ class IDotMatrixStudio extends HTMLElement {
         <div class="controls">${sliders}
           <div class="row"><label>Lecture <select id="loop">
               <option value="loop">En boucle</option><option value="boomerang">Boomerang (aller-retour)</option>
-            </select></label>
+            </select></label></div>
+          <div class="row adv">
             <label title="Mélange des points de couleurs voisines pour imiter les nuances manquantes. Dégradés plus doux, mais grain qui scintille sur les LED et fichier plus lourd"><input type="checkbox" id="dither" ${o.dither ? "checked" : ""}>Tramage</label>
             <label title="Une image presque identique à la précédente (quelques pixels qui bougent à peine) est fusionnée avec elle : même durée, même rendu sur les LED, mais un GIF plus léger et plus rapide à envoyer"><input type="checkbox" id="mergeSimilar" ${o.merge_similar !== false ? "checked" : ""}>Fusionner les images quasi identiques</label>
             <label title="Chaque image n'envoie que ce qui change. Allègement : un pixel dont la couleur bouge à peine garde l'ancienne (le bruit de la vidéo). Plus il est fort, plus le GIF est léger, mais un objet qui bouge sur un fond sombre ou dégradé peut laisser des traînées ; « aucun » est exact">Allègement
@@ -4952,7 +5189,8 @@ class IDotMatrixStudio extends HTMLElement {
       this._schedDay = chip.dataset.day === "*" ? null : Number(chip.dataset.day);
       this._drawSchedule(true);
     };
-    $("#sblocks").onclick = (ev) => this._schedRowClick(ev);
+    // In braces: a handler returning false cancels the click, and the slot's checkbox would not tick.
+    $("#sblocks").onclick = (ev) => { this._schedRowClick(ev); };
     $("#day").onclick = (ev) => {
       if (this._schedDragged) {
         this._schedDragged = false;
@@ -5038,6 +5276,15 @@ class IDotMatrixStudio extends HTMLElement {
 
   /** A day toggled or a slot deleted in a time-slot row. */
   _schedRowClick(ev) {
+    const more = ev.target.closest(".srow[data-i] button[data-more]");
+    if (more) {
+      // Kept by block, not by row number: the rows are redrawn (and sorted) on every edit.
+      const block = this._sched.blocks[Number(more.closest(".srow").dataset.i)];
+      this._schedOpen ||= new Set();
+      if (this._schedOpen.has(block)) this._schedOpen.delete(block); else this._schedOpen.add(block);
+      more.closest(".srow").classList.toggle("open", this._schedOpen.has(block));
+      return true;
+    }
     const toggle = ev.target.closest(".srow[data-i] button[data-wd]");
     if (toggle) {
       const block = this._sched.blocks[Number(toggle.closest(".srow").dataset.i)];
@@ -5059,7 +5306,7 @@ class IDotMatrixStudio extends HTMLElement {
   /** One time slot: hours, days, delete (and what it does, for the « off » list). */
   _blockRowHtml(b, i, colour, withWhat) {
     const routines = this.state.routines || [];
-    return `<div class="srow ${b.enabled === false ? "off" : ""}" data-i="${i}">
+    return `<div class="srow ${b.enabled === false ? "off" : ""} ${this._schedOpen?.has(b) ? "open" : ""}" data-i="${i}">
         <input type="checkbox" data-k="enabled" title="Plage active (décochée : gardée mais ignorée)" ${b.enabled !== false ? "checked" : ""}>
         <span class="swatch" style="background:${b.action === "off" ? "#263238" : colour}"></span>
         <input type="time" data-k="from" value="${b.from}"> → <input type="time" data-k="to" value="${b.to}">
@@ -5069,12 +5316,15 @@ class IDotMatrixStudio extends HTMLElement {
         <span class="days" title="Jours choisis (aucun : tous les jours)">${WEEKDAYS.map((label, d) =>
           `<button data-wd="${d}" class="${b.days?.includes(d) ? "on" : ""}">${label.slice(0, 2)}</button>`).join("")}</span>
         ${b.days?.length ? "" : `<span class="muted small">tous les jours</span>`}
+        <button class="icon smore" data-more title="Priorité et luminosité de la plage">${[
+          b.brightness && b.action !== "off" ? `☀ ${b.brightness} %` : "", (b.priority ?? 1) !== 1 ? (b.priority > 1 ? "⬆" : "⬇") : ""].filter(Boolean).join(" ")} ⋯</button>
+        <button class="icon" data-del title="Supprimer la plage">🗑</button>
+        <span class="sadv"><span class="muted small">Si des plages se chevauchent :</span>
         <select data-k="priority" class="small" title="Si des plages se chevauchent : la priorité la plus haute l'emporte, puis la plage la plus courte">
           ${PRIORITIES.map(([value, label]) => `<option value="${value}" ${(b.priority ?? 1) === value ? "selected" : ""}>${label}</option>`).join("")}</select>
         ${b.action === "off" ? "" : `<select data-k="brightness" class="small" title="Luminosité réglée au début de la plage">
-          <option value="" ${b.brightness ? "" : "selected"}>☀ inchangée</option>
-          ${SLOT_BRIGHTNESS.map((v) => `<option value="${v}" ${b.brightness === v ? "selected" : ""}>☀ ${v} %</option>`).join("")}</select>`}
-        <button class="icon" data-del title="Supprimer la plage">🗑</button></div>`;
+          <option value="" ${b.brightness ? "" : "selected"}>☀ luminosité inchangée</option>
+          ${SLOT_BRIGHTNESS.map((v) => `<option value="${v}" ${b.brightness === v ? "selected" : ""}>☀ ${v} % au début</option>`).join("")}</select>`}</span></div>`;
   }
 
   /** Draw the 24 h strip and the block rows (from the server unless being edited). */
@@ -5084,7 +5334,10 @@ class IDotMatrixStudio extends HTMLElement {
     if (!day || !this.state.routines) return;
     if (!fromEdit) {
       if (this._schedDirty) return;
+      const before = this._sched?.blocks || [];
       this._sched = structuredClone(this.state.status?.schedule || { enabled: false, blocks: [] });
+      // A slot opened with ⋯ stays open when the status comes back.
+      this._schedOpen = new Set([...(this._schedOpen || [])].map((b) => this._sched.blocks[before.indexOf(b)]).filter(Boolean));
     }
     const sched = this._sched;
     const routines = this.state.routines;
@@ -5647,6 +5900,8 @@ class IDotMatrixStudio extends HTMLElement {
         </div>
         <div class="wform">
           <p class="error" id="werr"></p>
+          <label class="expert-toggle muted" title="Formats d'heure et de date, style des secondes, heures fixes, fréquence de mise à jour">
+            <input type="checkbox" data-expert ${this.hasAttribute("expert") ? "checked" : ""}> Plus d'options</label>
           <details class="wgroup" data-group="view"><summary>📝 La vue et la ville</summary>
           <div class="row"><b>Nom</b><input type="text" id="wname" class="grow" value="${esc(view.name)}"></div>
           <div id="wprofiles" data-zone="name"></div></details>
@@ -5659,13 +5914,14 @@ class IDotMatrixStudio extends HTMLElement {
             <label title="Les secondes défilent sur le cadre (il joue la minute tout seul)"><input type="checkbox" id="wsec"> secondes</label>
             <label title="Couleur de l'heure">couleur <input type="color" id="wcolor"></label>
             <label title="La pluie tombe, les rayons du soleil tournent… (une image toutes les demi-secondes, un peu plus long à envoyer)"><input type="checkbox" id="wanim"> icône animée</label></div>
-          <div class="row" data-zone="clock"><b>Format</b>
+          <div class="row adv" data-zone="clock" id="wtformatRow"><b>Format</b>
             <input type="text" id="wtformat" maxlength="20" placeholder="HH:mm (vide : l'habituel)">
+            <span id="wtcheck" class="small"></span>
             <span class="muted small">HH 14 · H 9 · hh 02 · h 2 · mm minutes · ss secondes · tt AM/PM. Avec ss, les secondes sont dans l'heure.</span></div>
-          <div class="row" data-zone="date"><b>Date</b>
+          <div class="row adv" data-zone="date" id="wdformatRow"><b>Date</b>
             <input type="text" id="wdformat" maxlength="30" placeholder="ww d (vide : l'habituel)">
             <span class="muted small">dddd LUNDI · ddd LUN · ww LU · dd 03 · d 3 · mmmm NOVEMBRE · mmm NOV · mm 11 · yyyy 2026 · yy 26. Ex. : dd/mm · mm/dd/yy · ddd d mmm</span></div>
-          <div class="row" data-zone="clock"><b>Secondes</b>
+          <div class="row adv" data-zone="clock"><b>Secondes</b>
             ${[["auto", "auto"], ["digits", "chiffres"], ["bar", "barre"], ["ring", "anneau"]]
               .map(([v, label]) => `<label><input type="radio" name="wsstyle" value="${v}"> ${label}</label>`).join("")}
             <label><input type="checkbox" id="wscolorOn"> couleur à part</label> <input type="color" id="wscolor">
@@ -5679,7 +5935,7 @@ class IDotMatrixStudio extends HTMLElement {
             <label><input type="radio" name="wstrip" value="days"> les jours</label>
             <label><input type="radio" name="wstrip" value="sun"> lever et coucher du soleil</label></div>
           <div class="row" id="whoursRow" data-zone="strip"><b>4 heures</b>
-            <select id="whmode"><option value="step">toutes les</option><option value="at">à heures fixes</option></select>
+            <select id="whmode" class="adv"><option value="step">toutes les</option><option value="at">à heures fixes</option></select>
             <select id="wstep">${[1, 2, 3, 4, 6].map((h) => `<option value="${h}">${h} h</option>`).join("")}</select>
             <span id="wat">${[0, 1, 2, 3].map((i) => `<input type="number" min="0" max="23" data-at="${i}" placeholder="h">`).join(" ")}</span></div>
           <div class="row" data-zone="today"><b>Luminosité</b>
@@ -5687,7 +5943,7 @@ class IDotMatrixStudio extends HTMLElement {
               <input type="checkbox" id="wbright"> selon le soleil</label>
             <span id="wbrightRow">jour <input type="range" id="wday" min="5" max="100" step="5"> <span id="wdayv"></span>
               nuit <input type="range" id="wnight" min="5" max="100" step="5"> <span id="wnightv"></span></span></div>
-          <div class="row" data-zone="today"><b>Météo</b><span class="muted small">mise à jour toutes les</span>
+          <div class="row adv" data-zone="today"><b>Météo</b><span class="muted small">mise à jour toutes les</span>
             <select id="wrefresh">${WEATHER_REFRESH.map(([v, label]) => `<option value="${v}" ${view.interval === v ? "selected" : ""}>${label}</option>`).join("")}</select></div></details>
           <details class="wgroup" data-group="agenda"><summary>📅 L'agenda</summary>
           <div data-zone="agenda">
@@ -5745,7 +6001,10 @@ class IDotMatrixStudio extends HTMLElement {
     $("#wsec").checked = w.seconds !== false;
     $("#wanim").checked = w.animate !== false;
     $("#wtformat").value = w.time_format || "";
+    $("#wtformatRow").classList.toggle("adv", !w.time_format);
+    this._checkTimeFormat();
     $("#wdformat").value = w.date_format || "";
+    $("#wdformatRow").classList.toggle("adv", !w.date_format);
     main.querySelector(`input[name=wsstyle][value="${w.seconds_style || "auto"}"]`).checked = true;
     $("#wscolorOn").checked = !!w.seconds_color;
     $("#wscolor").value = w.seconds_color || "#ffffff";
@@ -5768,6 +6027,9 @@ class IDotMatrixStudio extends HTMLElement {
     $("#wcolor").value = w.clock_color || "#78beff";
     $("#whmode").value = w.hours_at?.length ? "at" : "step";
     $("#wstep").value = String(w.hours_step || 3);
+    // Every N hours or at fixed hours: only the fields of the one chosen.
+    $("#wstep").hidden = Boolean(w.hours_at?.length);
+    $("#wat").hidden = !w.hours_at?.length;
     for (const input of main.querySelectorAll("[data-at]")) input.value = w.hours_at?.[Number(input.dataset.at)] ?? "";
     $("#wbright").checked = !!w.brightness;
     $("#wday").value = w.brightness?.day ?? 100;
@@ -6466,8 +6728,18 @@ class IDotMatrixStudio extends HTMLElement {
       <button class="icon" data-bdel title="Retirer">🗑</button></div>`).join("");
   }
 
+  /** What the time format gives now, and a warning when the minutes are missing (hh is the hour in 12 h). */
+  _checkTimeFormat() {
+    const fmt = this._main().querySelector("#wtformat")?.value.trim();
+    const check = this._main().querySelector("#wtcheck");
+    if (!check) return;
+    check.textContent = fmt ? `→ ${formatTime(fmt)}${/mm/.test(fmt) ? "" : " ⚠ sans les minutes (mm)"}` : "";
+    check.classList.toggle("error", !!fmt && !/mm/.test(fmt));
+  }
+
   _weatherInput(ev, committed = false) {
     const t = ev.target;
+    if (t.id === "wtformat") this._checkTimeFormat();
     if (t.id === "wname") { this._wv.name = t.value; return; }
     const row = t.closest?.("[data-p]");
     if (row) {
@@ -6768,6 +7040,8 @@ class IDotMatrixStudio extends HTMLElement {
     const picture = this._hass.states[entity]?.attributes?.entity_picture;
     if (picture === this._previewUrl) return;
     this._previewUrl = picture;
+    const big = this.state.tab === "home" && this._main().querySelector(".hprev");
+    if (big && picture) big.src = picture;
     img.classList.toggle("none", !picture);
     // Nothing sent since Home Assistant started: an empty screen, not a broken image.
     img.onerror = () => {
@@ -6816,7 +7090,10 @@ class IDotMatrixStudio extends HTMLElement {
     // The carousel's estimated slot moves on by itself.
     clearInterval(this._carouselTimer);
     if (routine.active && routine.state === "carousel") this._carouselTimer = setInterval(() => this._redrawUpNext(), 5000);
-    this.shadowRoot.querySelector(".sacts").innerHTML = (routine.active && (routine.mode || "ha") === "ha"
+    const bright = this.shadowRoot.querySelector("#sbright");
+    if (bright && st.brightness && this.shadowRoot.activeElement !== bright) bright.value = st.brightness;
+    if (this.state.tab === "home") this._drawHome();
+    this.shadowRoot.querySelector(".sbtns").innerHTML = (routine.active && (routine.mode || "ha") === "ha"
       ? `<button class="icon" data-sact="next" title="GIF suivant maintenant">⏭</button>` : "")
       + (routine.active ? `<button class="icon" data-sact="stop" title="Arrêter la routine">■</button>` : "")
       // Both stay clickable: the cached screen state can be wrong (e.g. switched on the frame itself).

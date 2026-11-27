@@ -574,7 +574,7 @@ async def async_setup_studio(hass: HomeAssistant, static_url: str) -> None:
         domain_data["_studio_view"] = True
     for command in (ws_info, ws_gallery, ws_delete, ws_favorite, ws_display, ws_live,
                     ws_routines, ws_routine_save, ws_routine_delete, ws_routine_start, ws_routine_next, ws_routine_stop,
-                    ws_status, ws_select, ws_screen, ws_schedule_save, ws_workspace, ws_workspace_sync,
+                    ws_status, ws_select, ws_screen, ws_brightness, ws_schedule_save, ws_workspace, ws_workspace_sync,
                     ws_organize, ws_lighten, ws_jobs, ws_job_cancel,
                     ws_log, ws_log_add, ws_log_clear, ws_write_pause,
                     ws_collection_save, ws_collection_delete, ws_folder_hidden,
@@ -1267,6 +1267,8 @@ def ws_status(hass, connection, msg):
         "displays": displays,
         "connected": bool(coordinator and (coordinator.data or {}).get("connected")),
         "screen_on": bool(coordinator and coordinator.text_settings.get("is_on", True)),
+        # In percent, as the panel's slider shows it (the light keeps 0-255).
+        "brightness": round(coordinator.text_settings.get("brightness", 128) * 100 / 255) if coordinator else None,
         "preview_entity": _preview_entity(hass, coordinator) if coordinator else None,
         "routine": frame.runner.status if frame else {"active": None},
         "routine_name": ((frame.runner.routine if frame else None) or {}).get("name"),
@@ -1328,6 +1330,29 @@ async def ws_screen(hass, connection, msg):
         frame.runner.stop(reset_display=False)
         studio.save_meta()
     connection.send_result(msg["id"], {"screen_on": on})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "idotmatrix/studio/brightness",
+    vol.Required("percent"): vol.All(int, vol.Range(min=5, max=100)),
+    _DISPLAY: str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_brightness(hass, connection, msg):
+    """Set the display's brightness from the status bar, in percent."""
+    from .client.modules.common import Common
+
+    percent = msg["percent"]
+    try:
+        coordinator = _coordinator(hass, msg.get("entry_id"))
+        await coordinator._device_call(Common(coordinator.conn).setBrightness, percent)
+    except (HomeAssistantError, OSError) as err:
+        _error(connection, msg, err)
+        return
+    coordinator.text_settings["brightness"] = round(percent * 255 / 100)
+    coordinator.async_update_listeners()
+    connection.send_result(msg["id"], {"brightness": percent})
 
 
 @websocket_api.websocket_command({

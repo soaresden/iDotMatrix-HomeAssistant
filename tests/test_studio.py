@@ -333,6 +333,29 @@ async def test_screen_buttons_switch_the_display_and_override_the_schedule(monke
     assert logged == ["Écran éteint à la main (Salon)", "Écran allumé à la main (Salon)"]
 
 
+async def test_the_status_bar_sets_the_brightness_in_percent(monkeypatch):
+    from custom_components.idotmatrix import studio as studio_module
+
+    calls = []
+
+    async def device_call(func, *args):
+        calls.append((func.__name__, args))
+
+    coordinator = SimpleNamespace(text_settings={"brightness": 128}, _device_call=device_call, conn=None,
+                                  async_update_listeners=lambda: calls.append("refresh"))
+    monkeypatch.setattr(studio_module, "_coordinator", lambda hass, entry_id=None: coordinator)
+    tasks = []
+    hass = SimpleNamespace(async_create_background_task=lambda coro, *a, **k: tasks.append(coro))
+    results = []
+    connection = SimpleNamespace(user=SimpleNamespace(is_admin=True), send_result=lambda _id, r: results.append(r),
+                                 send_error=lambda *a: results.append(("error",) + a[1:]))
+    studio_module.ws_brightness(hass, connection, {"id": 1, "type": "idotmatrix/studio/brightness", "percent": 40})
+    await tasks.pop()
+    assert calls == [("setBrightness", (40,)), "refresh"]
+    assert coordinator.text_settings["brightness"] == 102
+    assert results == [{"brightness": 40}]
+
+
 def _display(entry_id):
     return SimpleNamespace(entry=SimpleNamespace(entry_id=entry_id))
 
