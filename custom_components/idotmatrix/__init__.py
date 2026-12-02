@@ -326,6 +326,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             if isinstance(coordinator, IDotMatrixCoordinator):
                 await coordinator.async_reconnect_device()
 
+    async def async_reset_bluetooth(call):
+        """Power the Pi's Bluetooth chip off and on, then reload Bluetooth."""
+        studio = hass.data[DOMAIN].get("_studio")
+        recovery = getattr(studio, "bt_recovery", None)
+        if recovery is None:
+            raise HomeAssistantError("Pixel Studio is not ready yet")
+        if not await recovery.async_recover(None, "demandée", manual=True):
+            raise HomeAssistantError("Bluetooth could not be reset; see the Pixel Studio log")
+
+    hass.services.async_register(DOMAIN, "reset_bluetooth", async_reset_bluetooth, schema=vol.Schema({}))
     hass.services.async_register(DOMAIN, "disconnect", async_disconnect, schema=vol.Schema({}))
     hass.services.async_register(DOMAIN, "reconnect", async_reconnect, schema=vol.Schema({}))
 

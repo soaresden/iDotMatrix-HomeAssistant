@@ -726,3 +726,7 @@ disconnect:
 reconnect:
   name: Reconnect panel
   description: Reconnect Bluetooth and resume Home Assistant control.
+
+reset_bluetooth:
+  name: Reset Bluetooth
+  description: Power the Raspberry Pi's built-in Bluetooth chip off and on again, then reload Home Assistant's Bluetooth. Done on its own when the adapter is stuck in passive mode.

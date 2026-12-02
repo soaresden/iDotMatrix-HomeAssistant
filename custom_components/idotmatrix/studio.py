@@ -327,6 +327,7 @@ class Studio:
         self.store_favorites: dict[str, dict] = {}
         # What happened, for the panel's 📜 tab.
         self.journal = Journal(hass)
+        self.bt_recovery = None
         self.collections: dict[str, dict] = {}
         self.hidden_folders: list[str] = []
         # Forecasts of the weather views, shared by the routines and the panel's preview.
@@ -569,6 +570,13 @@ async def async_setup_studio(hass: HomeAssistant, static_url: str) -> None:
 
     ConnectionManager.transfer_log = transfer_log
     studio.journal.capture_warnings(__package__)
+    # A hung Bluetooth chip is powered off and on again, without unplugging the Pi.
+    from .bt_recovery import BluetoothRecovery
+    studio.bt_recovery = BluetoothRecovery(
+        hass, studio.journal.add,
+        busy=lambda: any(studio.display_busy(c.entry.entry_id) for c in _coordinators(hass)),
+    )
+    studio.bt_recovery.start()
     if not domain_data.get("_studio_view"):
         hass.http.register_view(StudioEncodeView())
         domain_data["_studio_view"] = True
@@ -610,6 +618,8 @@ def async_unload_studio(hass: HomeAssistant) -> None:
         for frame in studio.frames.values():
             frame.stop()
         frontend.async_remove_panel(hass, PANEL_URL)
+        if studio.bt_recovery is not None:
+            studio.bt_recovery.stop()
         ConnectionManager.transfer_listener = None
         ConnectionManager.transfer_log = None
         studio.journal.release(__package__)
