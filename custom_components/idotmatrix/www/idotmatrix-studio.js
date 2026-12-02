@@ -114,19 +114,19 @@ const STYLE = `
   header { display: flex; align-items: center; gap: 12px; padding: 0 16px; height: 52px;
     background: var(--app-header-background-color, var(--primary-color));
     color: var(--app-header-text-color, var(--text-primary-color, #fff)); }
-  header h1 { font-size: 20px; font-weight: 400; margin: 0; flex: 1; white-space: nowrap; }
+  header h1 { font-size: 20px; font-weight: 400; margin: 0; flex: none; white-space: nowrap; }
   header .menu { display: none; background: none; border: 0; color: inherit; font-size: 22px; padding: 6px; cursor: pointer; }
   :host([narrow]) header .menu { display: block; }
-  .spaces { display: flex; }
+  .spaces { display: flex; margin-left: auto; }
   .spaces button { background: none; border: 0; color: inherit; font: inherit; padding: 8px 12px; height: 52px;
     opacity: .7; cursor: pointer; border-bottom: 3px solid transparent; white-space: nowrap; display: flex; gap: 6px; align-items: center; }
   .spaces button.cur { opacity: 1; border-color: currentColor; }
-  .subnav { display: flex; gap: 6px; padding: 6px 16px; overflow-x: auto; background: var(--card-background-color);
-    border-bottom: 1px solid var(--divider-color); }
+  /* The sub-tabs of a space sit in the header, beside its title. */
+  .subnav { display: flex; gap: 6px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
   .subnav[hidden], .subnav button[hidden] { display: none; }
-  .subnav button { flex: none; border: 1px solid var(--divider-color); background: none; color: inherit; font: inherit;
-    font-size: 13px; border-radius: 16px; padding: 5px 14px; cursor: pointer; white-space: nowrap; }
-  .subnav button.on { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: var(--primary-color); }
+  .subnav button { flex: none; border: 1px solid rgba(255,255,255,.35); background: none; color: inherit; font: inherit;
+    font-size: 13px; border-radius: 16px; padding: 4px 12px; cursor: pointer; white-space: nowrap; opacity: .85; }
+  .subnav button.on { background: rgba(255,255,255,.22); border-color: transparent; opacity: 1; }
   .status .sacts { align-items: center; }
   .sbright { display: inline-flex; align-items: center; gap: 4px; font-size: 14px; color: var(--secondary-text-color); }
   .sbright input { width: 90px; }
@@ -191,7 +191,8 @@ const STYLE = `
   .pill.off { background: #263238; color: #cfd8dc; }
   main { padding: 16px; margin: 0 auto; box-sizing: border-box; }
   @media (max-width: 600px) {
-    header { padding: 0 4px 0 8px; gap: 4px; height: 44px; }
+    header { padding: 0 4px 0 8px; gap: 4px 8px; height: auto; min-height: 44px; flex-wrap: wrap; }
+    header .subnav { flex-basis: 100%; padding: 0 0 6px; }
     header h1 { font-size: 18px; }
     /* On a phone the spaces sit at the bottom of the screen, as in an app. */
     .spaces { position: fixed; left: 0; right: 0; bottom: 0; z-index: 8; justify-content: space-around;
@@ -201,7 +202,6 @@ const STYLE = `
       border-bottom: 0; border-top: 3px solid transparent; }
     .spaces button.cur { border-color: currentColor; }
     .spaces button .si { font-size: 20px; line-height: 1.2; }
-    .subnav { padding: 6px 10px; }
     .status { padding: 6px 10px; gap: 2px 8px; }
     .sbright { display: none; }
     main { padding: 10px 10px 78px; }
@@ -226,13 +226,13 @@ const STYLE = `
   .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
   .grow { flex: 1; }
   .muted { color: var(--secondary-text-color); font-size: 13px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
   .item { background: var(--card-background-color); border: 1px solid var(--divider-color);
     border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; }
   .item img, .item canvas { width: 100%; aspect-ratio: 1; background: #000; image-rendering: pixelated; display: block; }
-  .item .meta { padding: 8px 10px 4px; }
+  .item .meta { padding: 6px 8px 0; min-width: 0; }
   .item .title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .item .tools { display: flex; justify-content: space-between; padding: 4px 6px 8px; margin-top: auto; }
+  .item .tools { display: flex; justify-content: space-between; padding: 0 2px 2px; margin-top: auto; }
   .item { position: relative; }
   .item.selecting { cursor: pointer; }
   .item.selected { outline: 3px solid var(--primary-color); outline-offset: -3px; }
@@ -251,6 +251,10 @@ const STYLE = `
   details.menu .menu-list button { justify-content: flex-start; text-align: left; white-space: nowrap; width: 100%; }
   details.menu .menu-list .muted { padding: 4px 8px; }
   .chips:empty { display: none; }
+  /* Folders then collections, on one line that scrolls. */
+  .chiprow { display: flex; gap: 14px; align-items: center; overflow-x: auto; padding: 2px 0 8px; }
+  .chiprow > .chips { flex: none; overflow: visible; padding: 0; }
+  .filterbar .chiprow .chips { margin-bottom: 0; }
   .chip-btn { flex: none; border: 1px solid var(--divider-color); background: var(--card-background-color); color: inherit;
     border-radius: 16px; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; white-space: nowrap; }
   .chip-btn.on { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: var(--primary-color); }
@@ -326,10 +330,17 @@ const STYLE = `
     box-shadow: 0 0 4px rgba(0,0,0,.8); border-radius: 2px; pointer-events: none; }
   .routine.active { border-color: var(--primary-color); }
   .sched { margin-bottom: 16px; }
-  .day { position: relative; height: 44px; border-radius: 8px; overflow: hidden; cursor: copy; touch-action: manipulation;
+  /* The week: one bar per day, Monday first, today's label in colour. */
+  .week { display: flex; flex-direction: column; gap: 3px; }
+  .week.disabled { opacity: .45; }
+  .wkrow { display: flex; align-items: center; gap: 6px; }
+  .wkday { flex: 0 0 38px; font-size: 12px; color: var(--secondary-text-color); }
+  .wkrow.today .wkday { color: var(--primary-color); font-weight: 600; }
+  .wkrow > .ticks { flex: 1; margin: 2px 0 8px; }
+  .day { flex: 1; position: relative; height: 30px; border-radius: 6px; overflow: hidden; cursor: copy; touch-action: manipulation;
     background: repeating-linear-gradient(90deg, var(--secondary-background-color) 0 calc(100% / 24 - 1px),
       var(--divider-color) calc(100% / 24 - 1px) calc(100% / 24)); }
-  .day.disabled { opacity: .45; }
+  .wkrow.today .day { box-shadow: inset 0 0 0 1px var(--primary-color); }
   .srow .days { display: inline-flex; gap: 2px; }
   .routine .rsched { padding: 2px 8px 8px 44px; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
   .routine .rsched.off { opacity: .45; }
@@ -342,12 +353,12 @@ const STYLE = `
   .srow .days button { min-width: 26px; padding: 2px 3px; border: 1px solid var(--divider-color); background: none;
     border-radius: 4px; font: inherit; font-size: 11px; color: var(--secondary-text-color); cursor: pointer; }
   .srow .days button.on { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: transparent; }
-  .day.gapoff { background: repeating-linear-gradient(135deg, #263238 0 6px, #1e2a30 6px 12px); }
+  .week.gapoff .day { background: repeating-linear-gradient(135deg, #263238 0 6px, #1e2a30 6px 12px); }
   .day .blk { cursor: grab; touch-action: none; }
   .day .blk .h { position: absolute; top: 0; bottom: 0; width: 9px; cursor: ew-resize; }
   .day .blk .h.l { left: 0; border-left: 3px solid rgba(255,255,255,.55); }
   .day .blk .h.r { right: 0; border-right: 3px solid rgba(255,255,255,.55); }
-  .day .blk { position: absolute; top: 4px; bottom: 4px; border-radius: 6px; color: #fff; font-size: 12px; cursor: pointer;
+  .day .blk { position: absolute; top: 3px; bottom: 3px; border-radius: 5px; color: #fff; font-size: 12px; cursor: pointer;
     display: flex; align-items: center; justify-content: center; overflow: hidden; box-shadow: inset 0 0 0 1px rgba(0,0,0,.3); }
   .day .blk span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 4px; }
   .day .blk.off { background: #263238 !important; color: #cfd8dc; }
@@ -1485,9 +1496,9 @@ class IDotMatrixStudio extends HTMLElement {
     this.shadowRoot.innerHTML = `<style>${STYLE}</style>
       <div class="top">
         <header><button class="menu" title="Menu">☰</button><h1>Pixel Studio</h1>
+          <nav class="tabs subnav">${SPACES.flatMap((space) => space.tabs.map(([id, label]) => `<button data-tab="${id}">${label}</button>`)).join("")}</nav>
           <nav class="spaces">${SPACES.map((space) => `<button data-space="${space.id}" title="${space.title}"><span class="si">${space.icon}</span><span class="sl">${space.label}</span></button>`).join("")}</nav>
         </header>
-        <nav class="tabs subnav">${SPACES.flatMap((space) => space.tabs.map(([id, label]) => `<button data-tab="${id}">${label}</button>`)).join("")}</nav>
         <section class="status" title="État du cadre">
           <img class="sprev none" alt="">
           <div class="sline" id="sline1"><span><span class="dot"></span>Connexion…</span></div>
@@ -2137,8 +2148,7 @@ class IDotMatrixStudio extends HTMLElement {
         <button class="act small" id="new" title="Ajouter des images ou des vidéos (elles arrivent dans l'Atelier)">+ Ajouter</button>
         <input type="file" id="gfile" accept="${MEDIA_ACCEPT}" multiple hidden>
       </div>
-      <div class="chips" id="gfolders"></div>
-      <div class="chips" id="gcols"></div>
+      <div class="chiprow"><div class="chips" id="gfolders"></div><div class="chips" id="gcols"></div></div>
       <div class="selbar" id="gselbar" hidden></div></div>
       <div class="grid"></div>`;
     main.querySelector("#gkind").value = g.kind;
@@ -2200,12 +2210,11 @@ class IDotMatrixStudio extends HTMLElement {
         <button class="check" data-act="check" title="Sélectionner">${selected ? "☑" : "☐"}</button>
         <img alt="" loading="lazy">
         <div class="meta"><div class="title" title="${esc(item.title)}">${esc(item.title)}</div>
-          <div class="badges"><span class="pill">${item.frames > 1 ? "🎞 Animé" : "🖼 Image fixe"}</span>
-            ${format ? `<span class="pill" title="Format de l'original">${esc(format)}</span>` : ""}
-            ${item.folder ? `<span class="pill">📁 ${esc(item.folder)}</span>` : ""}</div>
-          <div class="muted small">${kb(item.size_bytes)} · ${item.frames} img · envoi ${duration(item.estimate_s)}</div>
-          ${item.source ? `<div class="muted small ellipsis" title="Original">⤷ ${esc(item.source)}</div>` : ""}
-          ${item.device || item.user ? `<div class="muted small ellipsis" title="Envoyé depuis">📤 ${esc([item.device, item.user].filter(Boolean).join(" · "))}</div>` : ""}</div>
+          <div class="muted small ellipsis" title="${item.frames > 1 ? `Animé, ${item.frames} images` : "Image fixe"} · ${kb(item.size_bytes)} · envoi au cadre ${duration(item.estimate_s)}">${item.frames > 1 ? "🎞" : "🖼"}${item.folder ? ` 📁 ${esc(item.folder)} ·` : ""} ${kb(item.size_bytes)} · ${duration(item.estimate_s)}</div>
+          <div class="adv">
+            <div class="muted small">${item.frames} img${format ? ` · ${esc(format)}` : ""}</div>
+            ${item.source ? `<div class="muted small ellipsis" title="Original">⤷ ${esc(item.source)}</div>` : ""}
+            ${item.device || item.user ? `<div class="muted small ellipsis" title="Envoyé depuis">📤 ${esc([item.device, item.user].filter(Boolean).join(" · "))}</div>` : ""}</div></div>
         <div class="tools">
           <button class="icon" data-act="display" title="Afficher sur le cadre">▶</button>
           <button class="icon ${item.favorite ? "fav" : ""}" data-act="favorite" title="Favori">${item.favorite ? "★" : "☆"}</button>
@@ -5108,13 +5117,13 @@ class IDotMatrixStudio extends HTMLElement {
         <p class="muted small" id="modehint"></p>
       </div>
       <div class="card sched">
-        <div class="toolbar"><b class="grow">📅 Planning de la journée</b>
+        <div class="toolbar"><b class="grow">📅 Planning de la semaine</b>
           <select id="sgaps" class="small" title="Ce que fait le cadre en dehors des plages">
             <option value="off">Hors plages : écran éteint</option><option value="keep">Hors plages : rien ne change</option></select>
           <button class="act small" id="ssave" disabled>Enregistrer</button></div>
-        <div class="chips" id="sdays"></div>
-        <div class="day" id="day"></div>
-        <div class="ticks">${[0, 3, 6, 9, 12, 15, 18, 21, 24].map((h) => `<span style="left:${(h / 24) * 100}%">${h}h</span>`).join("")}</div>
+        <div class="week" id="day"></div>
+        <div class="wkrow"><span class="wkday"></span>
+          <div class="ticks">${[0, 3, 6, 9, 12, 15, 18, 21, 24].map((h) => `<span style="left:${(h / 24) * 100}%">${h}h</span>`).join("")}</div></div>
         <div id="sblocks"></div>
         <div class="row"><button class="act ghost small" id="saddSet" title="Une plage où un ensemble passe">+ Plage d'ensemble</button>
           <button class="act ghost small" id="sadd" title="Une plage où l'écran est éteint">+ Écran éteint</button>
@@ -5161,7 +5170,8 @@ class IDotMatrixStudio extends HTMLElement {
       if (!blk || ev.button > 0) return;
       const block = this._sched.blocks[Number(blk.dataset.i)];
       const edge = ev.target.dataset.edge || null;
-      const width = day.getBoundingClientRect().width || 1;
+      // The hours change for every day of the block: the bar only gives the scale.
+      const width = (blk.closest(".day") || day).getBoundingClientRect().width || 1;
       const startX = ev.clientX;
       const from = toMinutes(block.from);
       const to = toMinutes(block.to);
@@ -5183,12 +5193,6 @@ class IDotMatrixStudio extends HTMLElement {
       };
     };
     $("#sblocks").onchange = (ev) => this._schedRowChange(ev);
-    $("#sdays").onclick = (ev) => {
-      const chip = ev.target.closest("[data-day]");
-      if (!chip) return;
-      this._schedDay = chip.dataset.day === "*" ? null : Number(chip.dataset.day);
-      this._drawSchedule(true);
-    };
     // In braces: a handler returning false cancels the click, and the slot's checkbox would not tick.
     $("#sblocks").onclick = (ev) => { this._schedRowClick(ev); };
     $("#day").onclick = (ev) => {
@@ -5206,10 +5210,13 @@ class IDotMatrixStudio extends HTMLElement {
         }
         return;
       }
-      const rect = ev.currentTarget.getBoundingClientRect();
-      const hour = Math.min(23, Math.floor(((ev.clientX - rect.left) / rect.width) * 24));
+      // An empty spot of a day's bar: an hour on that day.
+      const bar = ev.target.closest(".day[data-wd]");
+      if (!bar) return;
+      const rect = bar.getBoundingClientRect();
+      const hour = Math.min(23, Math.max(0, Math.floor(((ev.clientX - rect.left) / (rect.width || 1)) * 24)));
       this._sched.blocks.push({ from: fromMinutes(hour * 60), to: fromMinutes((hour + 1) * 60), action: "off", routine_id: null,
-        days: null });
+        days: [Number(bar.dataset.wd)] });
       edited();
     };
     $("#sadd").onclick = () => {
@@ -5341,10 +5348,6 @@ class IDotMatrixStudio extends HTMLElement {
     }
     const sched = this._sched;
     const routines = this.state.routines;
-    const shownDay = this._schedDay ?? null;
-    main.querySelector("#sdays").innerHTML = [["*", "Tous les jours"], ...WEEKDAYS.map((label, i) => [String(i), label])]
-      .map(([key, label]) => `<button class="chip-btn ${String(shownDay ?? "*") === key ? "on" : ""}" data-day="${key}">${label}${key === String(today()) ? " •" : ""}</button>`)
-      .join("") + `<span class="muted small">${shownDay === null ? "voir la journée d'un jour donné" : "aperçu de ce jour (les plages se règlent dessous)"}</span>`;
     const colour = (b) => ROUTINE_COLORS[Math.max(0, routines.findIndex((r) => r.id === b.routine_id)) % ROUTINE_COLORS.length];
     const label = (b) => {
       if (b.action === "off") return "🌙 Éteint";
@@ -5352,29 +5355,33 @@ class IDotMatrixStudio extends HTMLElement {
       return `${routine?.mode === "weather" ? "🌤" : "▶"} ${esc(routine?.name || "routine supprimée")}`;
     };
     const pct = (m) => `${(m / 1440) * 100}%`;
-    let strip = "";
     // Drawn last = on top: the block that wins an overlap, as on the server.
     const order = sched.blocks.map((_b, i) => i).sort((i, j) => outranks(sched.blocks[j], j, sched.blocks[i], i));
-    for (const i of order) {
-      const b = sched.blocks[i];
-      if (b.enabled === false) continue;
-      const a = toMinutes(b.from);
-      const z = toMinutes(b.to);
-      for (const [from, to] of a === z ? [[0, 1440]] : a < z ? [[a, z]] : [[a, 1440], [0, z]]) {
-        if (to === from) continue;
-        // One day shown: after midnight, a block that crosses it is the day before's.
-        if (shownDay !== null && !onDay(b, a > z && from === 0 ? (shownDay + 6) % 7 : shownDay)) continue;
-        // Handles on the block's real edges (not on midnight when it wraps).
-        const left = from === a && a !== z ? `<i class="h l" data-edge="from"></i>` : "";
-        const right = a !== z && (to === z || (z === 0 && to === 1440)) ? `<i class="h r" data-edge="to"></i>` : "";
-        const rank = b.priority === 2 ? " · priorité haute" : b.priority === 0 ? " · priorité basse" : "";
-        strip += `<div class="blk ${b.action}" data-i="${i}" title="${b.from} → ${b.to}${rank} · glisser pour déplacer, les bords pour changer les heures"
-          style="left:${pct(from)};width:${pct(to - from)};background:${colour(b)}">${left}<span>${label(b)}</span>${right}</div>`;
-      }
-    }
     const now = new Date();
-    strip += `<div class="now" style="left:${pct(now.getHours() * 60 + now.getMinutes())}"></div>`;
-    day.innerHTML = strip;
+    const bar = (wd) => {
+      let strip = "";
+      for (const i of order) {
+        const b = sched.blocks[i];
+        if (b.enabled === false) continue;
+        const a = toMinutes(b.from);
+        const z = toMinutes(b.to);
+        for (const [from, to] of a === z ? [[0, 1440]] : a < z ? [[a, z]] : [[a, 1440], [0, z]]) {
+          if (to === from) continue;
+          // After midnight, a block that crosses it is the day before's.
+          if (!onDay(b, a > z && from === 0 ? (wd + 6) % 7 : wd)) continue;
+          // Handles on the block's real edges (not on midnight when it wraps).
+          const left = from === a && a !== z ? `<i class="h l" data-edge="from"></i>` : "";
+          const right = a !== z && (to === z || (z === 0 && to === 1440)) ? `<i class="h r" data-edge="to"></i>` : "";
+          const rank = b.priority === 2 ? " · priorité haute" : b.priority === 0 ? " · priorité basse" : "";
+          strip += `<div class="blk ${b.action}" data-i="${i}" title="${b.from} → ${b.to}${rank} · glisser pour déplacer, les bords pour changer les heures"
+            style="left:${pct(from)};width:${pct(to - from)};background:${colour(b)}">${left}<span>${label(b)}</span>${right}</div>`;
+        }
+      }
+      if (wd === today()) strip += `<div class="now" style="left:${pct(now.getHours() * 60 + now.getMinutes())}"></div>`;
+      return strip;
+    };
+    day.innerHTML = WEEKDAYS.map((name, wd) => `<div class="wkrow ${wd === today() ? "today" : ""}">
+        <span class="wkday">${name.slice(0, 3)}</span><div class="day" data-wd="${wd}" title="Touche un endroit vide pour ajouter une heure ce jour-là">${bar(wd)}</div></div>`).join("");
     day.classList.toggle("disabled", !sched.enabled);
     day.classList.toggle("gapoff", (sched.gaps || "off") === "off" && sched.blocks.some((b) => b.enabled !== false));
     for (const button of main.querySelectorAll(".modebtn")) {
@@ -5388,19 +5395,23 @@ class IDotMatrixStudio extends HTMLElement {
     // Every slot of the planning, whatever it shows: ensembles only hold their GIFs.
     main.querySelector("#sblocks").innerHTML = sched.blocks.map((b, i) => this._blockRowHtml(b, i, colour(b), true)).join("")
       || `<p class="muted small">Aucune plage : ajoute-en une pour qu'un ensemble passe à ses heures, ou pour éteindre l'écran.</p>`;
-    const minutes = new Array(1440).fill(0);
-    for (const b of sched.blocks) {
-      if (b.enabled === false || (shownDay !== null && !onDay(b, shownDay))) continue;
-      const a = toMinutes(b.from);
-      const z = toMinutes(b.to);
-      let m = a;
-      do { minutes[m]++; m = (m + 1) % 1440; } while (m !== z);
-    }
+    // Slots that overlap on one same day (each day on its own).
+    const overlap = WEEKDAYS.some((_name, wd) => {
+      const minutes = new Array(1440).fill(0);
+      for (const b of sched.blocks) {
+        if (b.enabled === false || !onDay(b, wd)) continue;
+        const a = toMinutes(b.from);
+        const z = toMinutes(b.to);
+        let m = a;
+        do { minutes[m]++; m = (m + 1) % 1440; } while (m !== z);
+      }
+      return minutes.some((n) => n > 1);
+    });
     const notes = [];
-    if (minutes.some((n) => n > 1)) notes.push("Des plages se chevauchent : celle de priorité la plus haute l'emporte, à égalité la plus courte (une routine « toute la journée » sert de fond). La frise montre celle qui passe.");
+    if (overlap) notes.push("Des plages se chevauchent : celle de priorité la plus haute l'emporte, à égalité la plus courte (une routine « toute la journée » sert de fond). La frise montre celle qui passe.");
     if (!sched.enabled && sched.blocks.length) notes.push("Mode Manuel : ces plages attendent le retour au mode 📅 Planning.");
     if (!notes.length) {
-      notes.push("Touche la frise vide pour ajouter une heure, glisse une plage pour la déplacer et ses bords pour changer les heures."
+      notes.push("Touche un endroit vide d'un jour pour y ajouter une heure, glisse une plage pour la déplacer et ses bords pour changer les heures (pour tous ses jours)."
         + ((sched.gaps || "off") === "off" ? " En dehors des plages, l'écran est éteint." : ""));
     }
     main.querySelector("#shint").textContent = notes.join(" ");

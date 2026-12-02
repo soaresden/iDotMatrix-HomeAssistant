@@ -379,20 +379,28 @@ test("schedule blocks move and resize by dragging; gaps switch the screen off by
   await wait();
   assert.ok($("#day").classList.contains("gapoff"));
   const day = $("#day");
-  day.getBoundingClientRect = () => ({ left: 0, width: 1440, top: 0, height: 44 });  // 1 px = 1 min
+  // Each day's bar: 1 px = 1 min.
+  const scale = () => { for (const bar of day.querySelectorAll(".day")) bar.getBoundingClientRect = () => ({ left: 0, width: 1440, top: 0, height: 30 }); };
+  scale();
   const pointer = (target, type, x) => target.dispatchEvent(new window.PointerEvent(type, { clientX: x, bubbles: true, pointerId: 1 }));
   pointer($('.blk [data-edge="from"]'), "pointerdown", 1380);
   pointer(day, "pointermove", 1320);
   pointer(day, "pointerup", 1320);
   assert.deepEqual([panel._sched.blocks[0].from, panel._sched.blocks[0].to], ["22:00", "07:00"]);
   // The whole block: 30 minutes later.
+  scale();
   pointer($('.blk[data-i="0"] span'), "pointerdown", 600);
   pointer(day, "pointermove", 630);
   pointer(day, "pointerup", 630);
   assert.deepEqual([panel._sched.blocks[0].from, panel._sched.blocks[0].to], ["22:30", "07:30"]);
   // The click that ends a drag does not add an hour.
-  day.click();
+  $('.day[data-wd="2"]').click();
   assert.equal(panel._sched.blocks.length, 1);
+  // A click on an empty spot of Wednesday's bar: an hour on Wednesdays.
+  scale();
+  $('.day[data-wd="2"]').dispatchEvent(new window.MouseEvent("click", { clientX: 600, bubbles: true }));
+  assert.deepEqual(panel._sched.blocks[1], { from: "10:00", to: "11:00", action: "off", routine_id: null, days: [2] });
+  panel._sched.blocks.pop();
   assert.equal($("#ssave").disabled, false);
   $("#sgaps").value = "keep";
   $("#sgaps").dispatchEvent(new Event("change"));
@@ -400,7 +408,7 @@ test("schedule blocks move and resize by dragging; gaps switch the screen off by
   assert.ok(!$("#day").classList.contains("gapoff"));
 });
 
-test("schedule blocks can keep to some days, and the strip shows one day", async () => {
+test("schedule blocks can keep to some days, and the week shows each day on its own bar", async () => {
   const { $, panel } = await studio({ "idotmatrix/studio/routines": { routines: [], status: {} } });
   $('nav button[data-tab="routines"]').click();
   await wait();
@@ -410,13 +418,14 @@ test("schedule blocks can keep to some days, and the strip shows one day", async
   assert.match(row().textContent, /tous les jours/);
   for (const wd of [4, 5]) row().querySelector(`[data-wd="${wd}"]`).click();  // Friday and Saturday nights
   assert.deepEqual(panel._sched.blocks[0].days, [4, 5]);
-  // The day chips only show a day: Sunday shows Saturday's night after midnight.
-  $('#sdays [data-day="6"]').click();
-  assert.equal($("#day").querySelectorAll(".blk").length, 1);
-  assert.equal($("#day .blk").style.left, "0%");
-  $("#sadd").click();  // added while Sunday is shown: still every day
+  // Seven bars, Monday first: Friday and Saturday from 23:00, then Saturday and Sunday after midnight.
+  const bar = (wd) => [...$(`.day[data-wd="${wd}"]`).querySelectorAll(".blk")].map((b) => b.style.left);
+  assert.equal($("#day").querySelectorAll(".day").length, 7);
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 6].map((wd) => bar(wd).length), [0, 0, 0, 0, 1, 2, 1]);
+  assert.deepEqual(bar(6), ["0%"]);
+  $("#sadd").click();  // every day
   assert.equal(panel._sched.blocks[1].days, null);
-  $('#sdays [data-day="*"]').click();
+  assert.equal(bar(0).length, 2);
   for (const wd of [4, 5]) row().querySelector(`[data-wd="${wd}"]`).click();  // none chosen: every day again
   assert.equal(panel._sched.blocks[0].days, null);
 });
@@ -819,7 +828,7 @@ test("overlapping slots: the strip shows the winner on top and a slot's priority
   await wait(300);
   $('nav button[data-tab="routines"]').click();
   await wait(300);
-  const drawn = () => [...panel.shadowRoot.querySelectorAll("#day .blk")].map((b) => b.dataset.i);
+  const drawn = () => [...panel.shadowRoot.querySelectorAll('#day .day[data-wd="0"] .blk')].map((b) => b.dataset.i);
   assert.deepEqual(drawn(), ["0", "1"]);  // the short slot on top of the all-day one
   const select = $('#sblocks .srow[data-i="0"] select[data-k="priority"]');
   select.value = "2";
