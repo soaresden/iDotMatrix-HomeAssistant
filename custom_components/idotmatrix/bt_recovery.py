@@ -17,7 +17,7 @@ import asyncio
 import logging
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 from homeassistant.core import HomeAssistant, callback
@@ -82,6 +82,7 @@ class BluetoothRecovery:
         off_seconds: float = OFF_SECONDS,
         settle_seconds: float = SETTLE_SECONDS,
         busy_wait_seconds: float = BUSY_WAIT_SECONDS,
+        drop_links: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self.hass = hass
         self._log = log
@@ -91,6 +92,8 @@ class BluetoothRecovery:
         self._off = off_seconds
         self._settle = settle_seconds
         self._busy_wait = busy_wait_seconds
+        # Forgets the displays' links, dead once the chip restarts.
+        self._drop_links = drop_links
         self._attempts: list[float] = []
         self._running = False
         self._unsub: Callable[[], None] | None = None
@@ -160,6 +163,8 @@ class BluetoothRecovery:
                 waited += 5
             self._attempts.append(self._clock())
             self._held_back_logged = False
+            if self._drop_links is not None:
+                await self._drop_links()
             for folder, device in chips:
                 await self.hass.async_add_executor_job(power_cycle, folder, device, self._off)
             await asyncio.sleep(self._settle)

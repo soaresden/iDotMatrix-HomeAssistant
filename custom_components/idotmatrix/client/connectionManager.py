@@ -16,8 +16,21 @@ class TransferRejectedError(Exception):
     """The device refused a file transfer (e.g. no storage left for it)."""
 
 
+class LinkStuckError(ConnectionError):
+    """The Bluetooth stack never answered a request (seen after the Pi's chip crashed)."""
+
+
 class _FastTransferFailed(Exception):
     """A transfer sent with unacknowledged writes lost data on the way."""
+
+    # The display went silent: the link may be dead although it still says
+    # connected, so the file is sent again over a new one.
+    silent = False
+
+
+def _ignore_result(task: asyncio.Future) -> None:
+    if not task.cancelled():
+        task.exception()
 
 
 # Verdicts the device sends on the notify characteristic after each 4 KB
@@ -65,6 +78,12 @@ class ConnectionRegistry(type):
         """Route ``ConnectionManager()`` to this manager in the current context."""
         return _current.set(manager)
 
+    async def drop_links(cls) -> None:
+        """Forget every display's link: the adapter is about to restart, and a
+        link kept across it looks connected but never answers again."""
+        for manager in list(cls._instances.values()):
+            await manager._discard_client()
+
 
 class ConnectionManager(metaclass=ConnectionRegistry):
     logging = logging.getLogger(__name__)
@@ -75,6 +94,44 @@ class ConnectionManager(metaclass=ConnectionRegistry):
     # failed: packets, bytes, seconds, and per attempt the write mode and the
     # [write, wait for the device] seconds of each packet.
     transfer_log = None
+    # Called with (address, ok) after each connection attempt, done or failed
+    # (the plug watchdog counts failures in a row).
+    connect_listener = None
+
+    def _report_connect(self, ok: bool) -> None:
+        listener = type(self).connect_listener
+        if listener is not None:
+            try:
+                listener(self.address, ok)
+            except Exception:  # noqa: BLE001 - never break a connection for a listener
+                self.logging.debug("connect listener failed", exc_info=True)
+
+    # Seconds given to the Bluetooth stack for each request. Without a limit, a
+    # request lost when the Pi's chip crashes never ends, and everything sent
+    # to the display afterwards waits behind it until Home Assistant restarts.
+    REQUEST_TIMEOUT = 10.0
+    WRITE_TIMEOUT = 35.0  # acknowledged writes: above the 30 s Bluetooth's own limit
+    CONNECT_TIMEOUT = 90.0
+
+    async def _bounded(self, request, what: str, timeout: float | None = None):
+        """Await a request to the Bluetooth stack, but not forever.
+
+        The request is cancelled without waiting for it to agree (as
+        ``asyncio.wait_for`` would): it may be stuck for good.
+        """
+        timeout = self.REQUEST_TIMEOUT if timeout is None else timeout
+        task = asyncio.ensure_future(request)
+        try:
+            done, _pending = await asyncio.wait({task}, timeout=timeout)
+        except asyncio.CancelledError:
+            task.cancel()
+            task.add_done_callback(_ignore_result)
+            raise
+        if not done:
+            task.cancel()
+            task.add_done_callback(_ignore_result)
+            raise LinkStuckError(f"Bluetooth did not answer within {timeout:g} s ({what})")
+        return task.result()
 
     def __init__(self) -> None:
         self.address: Optional[str] = None
@@ -277,12 +334,12 @@ class ConnectionManager(metaclass=ConnectionRegistry):
                         )
                     self.logging.info("Connecting to %s (%s)", device.name, device.address)
                     self._debug_device(device)
-                    self.client = await establish_connection(
+                    self.client = await self._bounded(establish_connection(
                         BleakClientWithServiceCache, device, self.address,
                         max_attempts=3,
                         use_services_cache=cache_enabled,
                         disconnected_callback=self._on_disconnected,
-                    )
+                    ), "connection", self.CONNECT_TIMEOUT)
                     self._debug_client("connection established", include_services=True)
 
                 # is_connected alone does not prove the device is writable.
@@ -302,9 +359,11 @@ class ConnectionManager(metaclass=ConnectionRegistry):
                 self.logging.debug("BLE connect failed address=%s attempt=%d elapsed=%.3fs", self.address, attempt + 1, monotonic() - started, exc_info=True)
                 self.logging.error("Failed to connect to %s: %s", self.address, err)
                 await self._discard_client()
+                self._report_connect(False)
                 raise
             else:
                 self.logging.info("Connected to %s with iDotMatrix write characteristic", self.address)
+                self._report_connect(True)
                 self.logging.debug("BLE connection ready address=%s attempt=%d elapsed=%.3fs", self.address, attempt + 1, monotonic() - started)
                 return
 
@@ -321,7 +380,7 @@ class ConnectionManager(metaclass=ConnectionRegistry):
             return
         before = self._write_size()
         try:
-            await acquire()
+            await self._bounded(acquire(), "MTU")
         except Exception as err:  # noqa: BLE001 - the transfer still works with small writes
             self.logging.debug("BLE MTU request failed address=%s: %s", self.address, err)
             return
@@ -358,10 +417,13 @@ class ConnectionManager(metaclass=ConnectionRegistry):
 
     async def disconnect(self) -> None:
         self._debug_client("disconnect requested")
-        if self.client and self.client.is_connected:
-            await self.client.disconnect()
-            self.logging.info(f"disconnected from {self.address}")
-        self.client = None
+        client, self.client = self.client, None
+        if client and client.is_connected:
+            try:
+                await self._bounded(client.disconnect(), "disconnection")
+                self.logging.info(f"disconnected from {self.address}")
+            except LinkStuckError as err:
+                self.logging.warning("%s: %s", self.address, err)
         self.logging.debug("BLE disconnect complete address=%s", self.address)
 
     # Match the Android app's BLE write size (MTU 517 - ATT overhead = 509)
@@ -457,9 +519,15 @@ class ConnectionManager(metaclass=ConnectionRegistry):
                             "fast again" if number < self.FAST_ATTEMPTS else "with acknowledged writes",
                         )
                         await asyncio.sleep(self.TRANSFER_RESTART_DELAY)
+                        if err.silent or not (self.client and self.client.is_connected):
+                            await self._force_reconnect()
             attempt = {"mode": "acknowledged", "packets": []}
             report["attempts"].append(attempt)
             return await self._send_packets(packets, timeout, fast=False, attempt=attempt)
+        except LinkStuckError as err:
+            report["error"] = str(err)
+            await self._discard_client()  # the next send starts over a new link
+            raise
         except BaseException as err:
             report["error"] = str(err) or type(err).__name__
             raise
@@ -480,7 +548,10 @@ class ConnectionManager(metaclass=ConnectionRegistry):
             if len(data) >= 5 and data[1] == 0 and data[3] == 0:
                 replies.put_nowait(data)
 
-        await self.client.start_notify(UUID_READ_DATA, on_notify)
+        client = self.client
+        if client is None:
+            raise ConnectionError("iDotMatrix is not connected")
+        await self._bounded(client.start_notify(UUID_READ_DATA, on_notify), "notifications")
         started = monotonic()
         try:
             acknowledged = True
@@ -513,7 +584,9 @@ class ConnectionManager(metaclass=ConnectionRegistry):
                     timing[1] = round(monotonic() - written_at, 3)
                 except asyncio.TimeoutError:
                     if fast:
-                        raise _FastTransferFailed(f"no answer to packet {index + 1}/{len(packets)}") from None
+                        failure = _FastTransferFailed(f"no answer to packet {index + 1}/{len(packets)}")
+                        failure.silent = True
+                        raise failure from None
                     if index:
                         raise TransferRejectedError(
                             f"Device stopped answering after packet {index + 1}/{len(packets)}"
@@ -545,7 +618,7 @@ class ConnectionManager(metaclass=ConnectionRegistry):
             return True
         finally:
             try:
-                await self.client.stop_notify(UUID_READ_DATA)
+                await self._bounded(client.stop_notify(UUID_READ_DATA), "end of notifications")
             except Exception:  # noqa: BLE001 - the link may already be gone
                 self.logging.debug("BLE stop_notify failed address=%s", self.address, exc_info=True)
 
@@ -573,7 +646,10 @@ class ConnectionManager(metaclass=ConnectionRegistry):
             return True
         for i in range(0, len(data), chunk_size):
             try:
-                await self.client.write_gatt_char(UUID_WRITE_DATA, data[i:i+chunk_size], response=response)
+                await self._bounded(
+                    self.client.write_gatt_char(UUID_WRITE_DATA, data[i:i+chunk_size], response=response),
+                    "write", self.WRITE_TIMEOUT,
+                )
             except (Exception, asyncio.CancelledError):
                 self.logging.debug(
                     "BLE chunk failed address=%s write_id=%d attempt=%d chunk=%d/%d "
@@ -610,7 +686,7 @@ class ConnectionManager(metaclass=ConnectionRegistry):
         ]
         try:
             for write in writes:
-                await write
+                await self._bounded(write, "write")
                 progress["writes"] += 1
         except (Exception, asyncio.CancelledError):
             for write in writes:
@@ -627,7 +703,7 @@ class ConnectionManager(metaclass=ConnectionRegistry):
         try:
             if clear_cache:
                 try:
-                    cleared = await client.clear_cache()
+                    cleared = await self._bounded(client.clear_cache(), "service cache")
                     self.logging.debug("BLE cache clear address=%s success=%s", self.address, cleared)
                     if not cleared:
                         self.logging.warning("GATT cache could not be cleared for %s", self.address)
@@ -637,7 +713,7 @@ class ConnectionManager(metaclass=ConnectionRegistry):
         finally:
             # Cache invalidation can fail or be cancelled; still release the link.
             try:
-                await client.disconnect()
+                await self._bounded(client.disconnect(), "disconnection")
                 self.logging.debug("BLE failed client released address=%s", self.address)
             except Exception as err:
                 self.logging.debug("Failed client disconnect for %s: %s", self.address, err)
@@ -651,7 +727,7 @@ class ConnectionManager(metaclass=ConnectionRegistry):
     async def read(self) -> bytes:
         if self.client and self.client.is_connected:
             self.logging.debug("BLE read address=%s characteristic=%s", self.address, UUID_READ_DATA)
-            data = await self.client.read_gatt_char(UUID_READ_DATA)
+            data = await self._bounded(self.client.read_gatt_char(UUID_READ_DATA), "read")
             self.logging.debug("BLE read complete address=%s bytes=%d", self.address, len(data))
             self.logging.info("data received")
             return data

@@ -233,6 +233,8 @@ class Frame:
             hass.bus.async_fire(ROUTINE_EVENT, {**status, "entry_id": entry_id})
             _log_routine(studio, self.runner, entry_id, status)
 
+        # Its smart plug, switched off and on when it hangs (power_cycle).
+        self.power_switch: str | None = None
         self.runner = RoutineRunner(hass, studio.gallery_path, lambda: _coordinator(hass, entry_id), routine_status,
                                     studio.routine_files, weather=studio.weather,
                                     busy=lambda: studio.display_busy(entry_id))
@@ -243,7 +245,8 @@ class Frame:
 
     @property
     def data(self) -> dict:
-        return {"active": self.runner.active_id, "schedule": self.scheduler.schedule}
+        return {"active": self.runner.active_id, "schedule": self.scheduler.schedule,
+                "power_switch": self.power_switch}
 
 
 def _file_stats(path: str) -> dict:
@@ -328,6 +331,7 @@ class Studio:
         # What happened, for the panel's 📜 tab.
         self.journal = Journal(hass)
         self.bt_recovery = None
+        self.power = None
         self.collections: dict[str, dict] = {}
         self.hidden_folders: list[str] = []
         # Forecasts of the weather views, shared by the routines and the panel's preview.
@@ -395,6 +399,7 @@ class Studio:
             state = self.frame_state.pop(entry_id, None) or self.frame_state.pop(_LEGACY_FRAME, None) or {}
             frame = self.frames[entry_id] = Frame(self, entry_id)
             frame.scheduler.schedule = state.get("schedule") or {"enabled": False, "blocks": []}
+            frame.power_switch = state.get("power_switch")
             active = self.routines.get(state.get("active") or "")
             if active:
                 frame.runner.start(active, delay=RESUME_DELAY)
@@ -575,14 +580,27 @@ async def async_setup_studio(hass: HomeAssistant, static_url: str) -> None:
     studio.bt_recovery = BluetoothRecovery(
         hass, studio.journal.add,
         busy=lambda: any(studio.display_busy(c.entry.entry_id) for c in _coordinators(hass)),
+        drop_links=ConnectionManager.drop_links,
     )
     studio.bt_recovery.start()
+    # A display that hangs is switched off and on with its plug, when it has one.
+    from .power_cycle import PowerWatchdog
+    studio.power = PowerWatchdog(
+        hass, studio.journal.add,
+        lambda: [d for c in _coordinators(hass) if (d := plug_display(studio, c)) is not None],
+        resume=lambda entry_id, powered_at: resume_after_power(studio, hass, entry_id, powered_at),
+    )
+    studio.power.start()
+    ConnectionManager.connect_listener = studio.power.connection_result
     if not domain_data.get("_studio_view"):
         hass.http.register_view(StudioEncodeView())
+        # The watch app (android/wear): its own key, the panel's commands.
+        from .watch_api import WatchView
+        hass.http.register_view(WatchView())
         domain_data["_studio_view"] = True
     for command in (ws_info, ws_gallery, ws_delete, ws_favorite, ws_display, ws_live,
                     ws_routines, ws_routine_save, ws_routine_delete, ws_routine_start, ws_routine_next, ws_routine_stop,
-                    ws_status, ws_select, ws_screen, ws_brightness, ws_schedule_save, ws_workspace, ws_workspace_sync,
+                    ws_status, ws_select, ws_screen, ws_reset, ws_power_switch, ws_brightness, ws_schedule_save, ws_workspace, ws_workspace_sync,
                     ws_organize, ws_lighten, ws_jobs, ws_job_cancel,
                     ws_log, ws_log_add, ws_log_clear, ws_write_pause,
                     ws_collection_save, ws_collection_delete, ws_folder_hidden,
@@ -620,6 +638,9 @@ def async_unload_studio(hass: HomeAssistant) -> None:
         frontend.async_remove_panel(hass, PANEL_URL)
         if studio.bt_recovery is not None:
             studio.bt_recovery.stop()
+        if studio.power is not None:
+            studio.power.stop()
+        ConnectionManager.connect_listener = None
         ConnectionManager.transfer_listener = None
         ConnectionManager.transfer_log = None
         studio.journal.release(__package__)
@@ -1249,6 +1270,86 @@ def _preview_entity(hass: HomeAssistant, coordinator) -> str | None:
     return er.async_get(hass).async_get_entity_id("image", DOMAIN, f"{address}_preview")
 
 
+def plug_display(studio: "Studio", coordinator) -> dict | None:
+    """A display with a plug, as the power watchdog sees it; None without a plug."""
+    frame = studio.frames.get(coordinator.entry.entry_id)
+    address = getattr(coordinator.conn, "address", None)
+    if frame is None or not frame.power_switch or not address:
+        return None
+    presence = ble_presence(studio.hass, coordinator)
+    return {
+        "entry_id": coordinator.entry.entry_id,
+        "name": coordinator.entry.title,
+        "address": address,
+        "switch": frame.power_switch,
+        "reachable": presence["seen"] if presence else None,
+        # Something should show: a routine running and the screen meant to be on.
+        "wanted": bool(frame.runner.active_id) and bool(coordinator.text_settings.get("is_on", True))
+                  and not getattr(frame.scheduler, "screen_off", False),
+    }
+
+
+# Seconds a display is given to start and advertise once its plug is back on.
+BOOT_WAIT = 60
+BOOT_POLL = 2
+
+
+async def resume_after_power(studio: "Studio", hass: HomeAssistant, entry_id: str, powered_at: float,
+                             *, wait: float = BOOT_WAIT, poll: float = BOOT_POLL) -> None:
+    """The display has power again: show what should run as soon as it is heard.
+
+    Without this, a routine waited for its next GIF (minutes) and the
+    planning for its next change before anything showed.
+    """
+    coordinator = next((c for c in _coordinators(hass) if c.entry.entry_id == entry_id), None)
+    frame = studio.frames.get(entry_id)
+    if coordinator is None or frame is None:
+        return
+    waited = 0.0
+    while waited < wait:
+        presence = ble_presence(hass, coordinator)
+        if presence is None or (presence["seen"] and (presence["last_seen"] or 0) >= powered_at):
+            break
+        await asyncio.sleep(poll)
+        waited += poll
+    name = coordinator.entry.title
+    routine = frame.runner.routine
+    if routine:
+        frame.runner.start(routine)
+        studio.journal.add("power", f"{name} rallumé : routine « {routine.get('name')} » relancée tout de suite",
+                           display=name, waited=round(waited))
+    elif frame.scheduler.schedule.get("enabled"):
+        frame.scheduler.update(frame.scheduler.schedule)
+        studio.journal.add("power", f"{name} rallumé : planning appliqué tout de suite", display=name, waited=round(waited))
+
+
+def ble_presence(hass: HomeAssistant, coordinator) -> dict | None:
+    """Whether the Pi hears the display over Bluetooth, and since when it no longer does.
+
+    A display connected to the Pi stops advertising, so a live connection
+    counts as seen. None when it cannot be told (no Bluetooth integration).
+    """
+    conn = getattr(coordinator, "conn", None)
+    address = getattr(conn, "address", None)
+    if not address:
+        return None
+    client = getattr(conn, "client", None)
+    if client is not None and getattr(client, "is_connected", False):
+        return {"seen": True, "last_seen": time.time()}
+    try:
+        from homeassistant.components import bluetooth
+    except ImportError:  # Pixel Studio for Windows
+        return None
+    try:
+        from bluetooth_data_tools import monotonic_time_coarse
+    except ImportError:
+        monotonic_time_coarse = time.monotonic
+    info = bluetooth.async_last_service_info(hass, address, connectable=True)
+    last_seen = time.time() - max(0.0, monotonic_time_coarse() - info.time) if info is not None else None
+    return {"seen": bool(bluetooth.async_address_present(hass, address, connectable=True)),
+            "last_seen": round(last_seen) if last_seen else None}
+
+
 @websocket_api.websocket_command({vol.Required("type"): "idotmatrix/studio/status", _DISPLAY: str})
 @websocket_api.require_admin
 @callback
@@ -1284,7 +1385,17 @@ def ws_status(hass, connection, msg):
         "routine_name": ((frame.runner.routine if frame else None) or {}).get("name"),
         "schedule": frame.scheduler.schedule if frame else {"enabled": False, "blocks": []},
         "schedule_status": frame.scheduler.status if frame else {},
+        # Not heard over Bluetooth: the Cadre screen says why nothing shows.
+        "ble": ble_presence(hass, coordinator) if coordinator else None,
+        "power_switch": frame.power_switch if frame else None,
+        # Its plug's state: an unreachable display may just have no power.
+        "plug": _plug_state(hass, frame.power_switch) if frame and frame.power_switch else None,
     })
+
+
+def _plug_state(hass: HomeAssistant, switch: str) -> str | None:
+    state = hass.states.get(switch)
+    return state.state if state is not None else None
 
 
 @websocket_api.websocket_command({
@@ -1340,6 +1451,76 @@ async def ws_screen(hass, connection, msg):
         frame.runner.stop(reset_display=False)
         studio.save_meta()
     connection.send_result(msg["id"], {"screen_on": on})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "idotmatrix/studio/reset",
+    _DISPLAY: str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_reset(hass, connection, msg):
+    """Unstick a display that stopped answering: drop its link, send its reset."""
+    studio = _studio(hass)
+    try:
+        coordinator = _coordinator(hass, msg.get("entry_id"))
+    except HomeAssistantError as err:
+        _error(connection, msg, err)
+        return
+    display = plug_display(studio, coordinator)
+    if display and studio.power is not None and studio.power.plug_state(display) == "off":
+        # No power: nothing to reset, the plug just goes back on.
+        if await studio.power.async_power_on(display, "bouton 🔄"):
+            connection.send_result(msg["id"], {"powered_on": True})
+            return
+    try:
+        await coordinator.async_reset_device()
+    except (HomeAssistantError, OSError) as err:
+        # Out of reach over Bluetooth: its plug switches it off and on instead.
+        if display and studio.power is not None and await studio.power.async_cycle(display, "bouton 🔄", manual=True):
+            connection.send_result(msg["id"], {"power_cycled": True})
+            return
+        studio.journal.add("screen", f"Réinitialisation impossible : {err}")
+        _error(connection, msg, err)
+        return
+    studio.journal.add("screen", f"Cadre réinitialisé à la main ({coordinator.entry.title})")
+    connection.send_result(msg["id"], {})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "idotmatrix/studio/power_switch",
+    vol.Optional("switch"): vol.Any(None, str),
+    _DISPLAY: str,
+})
+@websocket_api.require_admin
+@callback
+def ws_power_switch(hass, connection, msg):
+    """The display's smart plug (or none); without "switch", the plugs to choose from."""
+    studio = _studio(hass)
+    try:
+        coordinator = _coordinator(hass, msg.get("entry_id"))
+    except HomeAssistantError as err:
+        _error(connection, msg, err)
+        return
+    frame = studio.frame(coordinator.entry.entry_id)
+    if "switch" in msg:
+        switch = msg["switch"] or None
+        if switch is not None and (not switch.startswith("switch.") or hass.states.get(switch) is None):
+            connection.send_error(msg["id"], "unknown_switch", f"Prise inconnue : {switch}")
+            return
+        frame.power_switch = switch
+        studio.save_meta()
+        studio.journal.add("power", f"Prise de {coordinator.entry.title} : {switch or 'aucune'}",
+                           display=coordinator.entry.title, switch=switch)
+    registry = er.async_get(hass)
+    switches = []
+    for state in hass.states.async_all("switch"):
+        entry = registry.async_get(state.entity_id)
+        if entry is not None and entry.platform == DOMAIN:
+            continue  # the display's own settings, not a plug
+        switches.append({"entity_id": state.entity_id, "name": state.name, "state": state.state})
+    switches.sort(key=lambda item: item["name"].lower())
+    connection.send_result(msg["id"], {"switch": frame.power_switch, "switches": switches})
 
 
 @websocket_api.websocket_command({

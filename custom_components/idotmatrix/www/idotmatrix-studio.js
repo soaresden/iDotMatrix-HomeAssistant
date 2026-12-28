@@ -137,6 +137,8 @@ const STYLE = `
   .home { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 12px; align-items: start; }
   .home .card { display: flex; flex-direction: column; gap: 8px; }
   .home .hnow { flex-direction: row; gap: 14px; align-items: flex-start; }
+  .home .halert { border: 1px solid #e0a000; background: rgba(224, 160, 0, .12); }
+  .home .halert[hidden] { display: none; }
   .home .hprev { width: 128px; height: 128px; flex: none; border-radius: 8px; background: #000; image-rendering: pixelated; object-fit: contain; }
   .home .hrow { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-top: 1px solid var(--divider-color); font-size: 14px; }
   .home .hrow:first-child { border-top: 0; }
@@ -2005,6 +2007,7 @@ class IDotMatrixStudio extends HTMLElement {
   async _renderHome() {
     const main = this._main();
     main.innerHTML = `<div class="home">
+        <div class="card halert" id="halert" hidden></div>
         <div class="card hnow"><img class="hprev" alt="" title="Ce qu'affiche le cadre">
           <div class="grow" style="min-width:0"><b id="hname">…</b><div class="muted small" id="hline"></div>
             <div class="upnext" id="hupnext"></div></div></div>
@@ -2043,6 +2046,21 @@ class IDotMatrixStudio extends HTMLElement {
     const routines = this.state.routines || [];
     const big = main.querySelector(".hprev");
     if (this._previewUrl && big.getAttribute("src") !== this._previewUrl) big.src = this._previewUrl;
+    // The Pi no longer hears the display: say so before anything else.
+    const alert = main.querySelector("#halert");
+    const lost = st.ble && st.ble.seen === false;
+    alert.hidden = !lost && st.plug !== "off";
+    if (st.plug === "off") {
+      alert.innerHTML = `<b>🔌 La prise du cadre est éteinte</b>
+        <div class="small">${routine.active ? "Une routine tourne : elle est rallumée dans la minute."
+          : "Elle sera rallumée dès qu'une routine en aura besoin, ou tout de suite avec 🔄."}</div>`;
+    } else if (lost) {
+      const since = st.ble.last_seen ? `depuis ${hhmm(st.ble.last_seen)}` : "depuis le démarrage de Home Assistant";
+      alert.innerHTML = `<b>⚠ Cadre introuvable en Bluetooth</b> <span class="small">(${since})</span>
+        <div class="small">Rien ne peut lui être envoyé. Ferme l'appli iDotMatrix du téléphone si elle est ouverte ;
+        ${st.power_switch ? "sinon sa prise est coupée puis rallumée au bout de 10 minutes (ou tout de suite avec 🔄)."
+          : "sinon débranche le cadre 10 secondes puis rebranche-le."} Les routines reprennent toutes seules dès qu'il réapparaît.</div>`;
+    }
     main.querySelector("#hname").textContent = !st.screen_on || now.screen_off ? "🌙 Écran éteint"
       : routine.active ? `▶ ${st.routine_name || "Ensemble"}` : "Rien ne tourne";
     main.querySelector("#hline").innerHTML = routine.active ? this._routineStatusText(routine)
@@ -2962,6 +2980,14 @@ class IDotMatrixStudio extends HTMLElement {
           <span class="muted small grow">Affiche partout les réglages rares : tramage, couleurs et cadence de l'éditeur, suivi, formats d'heure et de date de la Météo, Optimiser, Refaire…</span></div>
       </div>
       <div class="card" style="margin-top: 12px">
+        <b>🔌 Prise du cadre</b>
+        <p class="muted small">Quand le cadre plante et ne répond plus en Bluetooth, sa prise connectée est coupée 10 secondes puis rallumée :
+          d'elle-même après 10 minutes sans pouvoir le joindre (si un ensemble tourne et que l'écran doit être allumé, une fois toutes les 30 minutes au plus),
+          ou tout de suite avec 🔄. Ne choisis qu'une prise où le cadre est seul.</p>
+        <div class="row"><select id="cplug"><option value="">Aucune prise</option></select>
+          <span class="muted small grow" id="cpluginfo"></span></div>
+      </div>
+      <div class="card" style="margin-top: 12px">
         <b>Dossiers de recherche</b>
         <p class="muted small">« Relier » et 🔗 y cherchent les originaux, sous-dossiers compris : même nom (et même taille) d'abord, sinon le nom dont part celui du GIF —
           « 2025-05-01-190800_original_boomerang.gif » retrouve « 2025-05-01-190800.mp4 ». Gardés dans ce navigateur ; il redemande l'accès une fois par visite.</p>
@@ -2984,6 +3010,21 @@ class IDotMatrixStudio extends HTMLElement {
         + (this._visitRoots || []).map((name) => `<div class="row"><span class="grow">📂 ${esc(name)}
           <span class="muted small">· pour cette visite</span></span></div>`).join("")
         || `<p class="muted small">Aucun dossier.</p>`;
+    };
+    const drawPlug = ({ switch: current, switches }) => {
+      const select = $("#cplug");
+      select.innerHTML = `<option value="">Aucune prise</option>` + switches.map((one) =>
+        `<option value="${esc(one.entity_id)}" ${one.entity_id === current ? "selected" : ""}>${esc(one.name)} · ${esc(one.entity_id)}${one.state === "unavailable" ? " (injoignable)" : ""}</option>`).join("");
+      $("#cpluginfo").textContent = current ? "Relance automatique active." : "Pas de relance automatique.";
+    };
+    this._ws({ type: "idotmatrix/studio/power_switch" }).then(drawPlug)
+      .catch((err) => { $("#cpluginfo").textContent = err.message || String(err); });
+    $("#cplug").onchange = async (ev) => {
+      try {
+        drawPlug(await this._ws({ type: "idotmatrix/studio/power_switch", switch: ev.target.value || null }));
+      } catch (err) {
+        $("#cpluginfo").textContent = err.message || String(err);
+      }
     };
     $("#cdev").onchange = (ev) => {
       const name = ev.target.value.trim();
@@ -7095,6 +7136,7 @@ class IDotMatrixStudio extends HTMLElement {
       : sched.enabled ? `Planning${sched.block ? "" : " · aucune plage en cours"}${!sched.block && sched.next_change ? `, prochaine à ${hhmm(sched.next_change)}` : ""}`
       : "Aucun ensemble allumé";
     if (this._screenError) line2.innerHTML = `<span class="error">${esc(this._screenError)}</span>`;
+    else if (this._screenNote) line2.innerHTML = `<span>${esc(this._screenNote)}</span>`;
     const strip = this.shadowRoot.querySelector("#supnext");
     strip.innerHTML = this._upNextHtml(routine);
     this._fillThumbs(strip);
@@ -7109,7 +7151,8 @@ class IDotMatrixStudio extends HTMLElement {
       + (routine.active ? `<button class="icon" data-sact="stop" title="Arrêter la routine">■</button>` : "")
       // Both stay clickable: the cached screen state can be wrong (e.g. switched on the frame itself).
       + `<button class="icon" data-sact="off" title="Éteindre l'écran (écran noir)">🌙</button>`
-      + `<button class="icon" data-sact="on" title="Allumer l'écran">☀️</button>`;
+      + `<button class="icon" data-sact="on" title="Allumer l'écran">☀️</button>`
+      + `<button class="icon" data-sact="reset" title="Réinitialiser le cadre : débloque un envoi figé ; s'il ne répond plus, coupe et rallume sa prise">🔄</button>`;
   }
 
   /** Drive another display: its size, routine, schedule and screen. */
@@ -7150,6 +7193,22 @@ class IDotMatrixStudio extends HTMLElement {
         this._screenError = `Routine : ${err.message || err}`;
         this._refreshStatus();
       }
+    } else if (action === "reset") {
+      button.disabled = true;
+      this._screenError = null;
+      try {
+        const result = await this._ws({ type: "idotmatrix/studio/reset" });
+        if (result?.power_cycled || result?.powered_on) {
+          // It did not answer over Bluetooth: its plug was switched off and on (or only on).
+          this._screenNote = result.powered_on ? "🔌 La prise du cadre était éteinte : rallumée, il démarre."
+            : "🔌 Le cadre ne répondait pas : sa prise a été coupée puis rallumée, il redémarre.";
+          clearTimeout(this._noteTimer);
+          this._noteTimer = setTimeout(() => { this._screenNote = null; this._refreshStatus(); }, 90000);
+        }
+      } catch (err) {
+        this._screenError = `Réinitialisation : ${err.message || err}`;
+      }
+      this._refreshStatus();
     } else if (action === "on" || action === "off") {
       button.disabled = true;
       this._screenError = null;

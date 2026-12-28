@@ -618,3 +618,196 @@ def test_an_ensemble_needs_gifs_or_a_collection():
     with pytest.raises(vol.Invalid):
         ROUTINE_SCHEMA({"id": "r1", "name": "Vide", "interval": 60})
     assert ROUTINE_SCHEMA({"id": "r1", "name": "A", "files": ["a.gif"], "interval": 60})["files"] == ["a.gif"]
+
+
+async def test_the_reset_button_resets_the_display_and_logs_it(monkeypatch):
+    from custom_components.idotmatrix import studio as studio_module
+    from custom_components.idotmatrix.const import DOMAIN
+    from homeassistant.exceptions import HomeAssistantError
+
+    answers = [True, HomeAssistantError("The display does not answer")]
+
+    async def reset():
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    coordinator = SimpleNamespace(async_reset_device=reset, entry=SimpleNamespace(entry_id="b", title="Salon"),
+                                  conn=SimpleNamespace(address="AA"))
+    monkeypatch.setattr(studio_module, "_coordinator", lambda hass, entry_id=None: coordinator)
+    logged = []
+    studio = SimpleNamespace(journal=SimpleNamespace(add=lambda kind, msg, **data: logged.append(msg)),
+                             frames={}, power=None)
+    tasks = []
+    hass = SimpleNamespace(data={DOMAIN: {"_studio": studio}},
+                           async_create_background_task=lambda coro, *a, **k: tasks.append(coro))
+    results = []
+    connection = SimpleNamespace(user=SimpleNamespace(is_admin=True), send_result=lambda _id, r: results.append(r),
+                                 send_error=lambda *a: results.append(("error",) + a[1:]))
+    for _ in range(2):
+        studio_module.ws_reset(hass, connection, {"id": 1, "type": "idotmatrix/studio/reset"})
+        await tasks.pop()
+    assert results[0] == {} and results[1][0] == "error"
+    assert logged == ["Cadre réinitialisé à la main (Salon)",
+                      "Réinitialisation impossible : The display does not answer"]
+
+
+def test_ble_presence_says_whether_the_pi_hears_the_display(monkeypatch):
+    import sys
+    import time
+    import types
+
+    from custom_components.idotmatrix.studio import ble_presence
+
+    heard = {"AA": (True, time.monotonic() - 120)}
+    fake = types.ModuleType("homeassistant.components.bluetooth")
+    fake.async_last_service_info = lambda hass, address, connectable: (
+        SimpleNamespace(time=heard[address][1]) if address in heard else None)
+    fake.async_address_present = lambda hass, address, connectable: heard.get(address, (False,))[0]
+    monkeypatch.setitem(sys.modules, "homeassistant.components.bluetooth", fake)
+    import homeassistant.components as components
+    monkeypatch.setattr(components, "bluetooth", fake, raising=False)
+    monkeypatch.setitem(sys.modules, "bluetooth_data_tools", types.SimpleNamespace(monotonic_time_coarse=time.monotonic))
+
+    display = lambda address, connected=False: SimpleNamespace(
+        conn=SimpleNamespace(address=address, client=SimpleNamespace(is_connected=connected)))
+    seen = ble_presence(None, display("AA"))
+    assert seen["seen"] is True and abs(seen["last_seen"] - (time.time() - 120)) < 3
+    heard["AA"] = (False, time.monotonic() - 1800)
+    lost = ble_presence(None, display("AA"))
+    assert lost["seen"] is False and abs(lost["last_seen"] - (time.time() - 1800)) < 3
+    assert ble_presence(None, display("BB")) == {"seen": False, "last_seen": None}
+    # Connected to the Pi, a display stops advertising: still counts as seen.
+    assert ble_presence(None, display("BB", connected=True))["seen"] is True
+    assert ble_presence(None, SimpleNamespace(conn=SimpleNamespace(address=None))) is None
+
+
+async def test_the_reset_button_cuts_the_plug_of_a_display_that_does_not_answer(monkeypatch):
+    from custom_components.idotmatrix import studio as studio_module
+    from custom_components.idotmatrix.const import DOMAIN
+    from homeassistant.exceptions import HomeAssistantError
+
+    async def reset():
+        raise HomeAssistantError("The display does not answer over Bluetooth")
+
+    coordinator = SimpleNamespace(async_reset_device=reset, entry=SimpleNamespace(entry_id="b", title="Salon"),
+                                  conn=SimpleNamespace(address="AA"), text_settings={"is_on": True})
+    monkeypatch.setattr(studio_module, "_coordinator", lambda hass, entry_id=None: coordinator)
+    monkeypatch.setattr(studio_module, "ble_presence", lambda hass, c: {"seen": False, "last_seen": None})
+    cycled = []
+
+    async def cycle(display, reason, manual=False):
+        cycled.append((display["switch"], display["reachable"], manual))
+        return True
+
+    frame = SimpleNamespace(power_switch="switch.prise", runner=SimpleNamespace(active_id="r1"),
+                            scheduler=SimpleNamespace(screen_off=False))
+    studio = SimpleNamespace(journal=SimpleNamespace(add=lambda *a, **k: None), frames={"b": frame},
+                             power=SimpleNamespace(async_cycle=cycle, plug_state=lambda display: "on"))
+    studio.hass = None
+    tasks = []
+    hass = SimpleNamespace(data={DOMAIN: {"_studio": studio}},
+                           async_create_background_task=lambda coro, *a, **k: tasks.append(coro))
+    results = []
+    connection = SimpleNamespace(user=SimpleNamespace(is_admin=True), send_result=lambda _id, r: results.append(r),
+                                 send_error=lambda *a: results.append(("error",) + a[1:]))
+    studio_module.ws_reset(hass, connection, {"id": 1, "type": "idotmatrix/studio/reset"})
+    await tasks.pop()
+    assert cycled == [("switch.prise", False, True)]
+    assert results == [{"power_cycled": True}]
+
+
+async def test_the_reset_button_switches_an_off_plug_on_without_trying_bluetooth(monkeypatch):
+    from custom_components.idotmatrix import studio as studio_module
+    from custom_components.idotmatrix.const import DOMAIN
+
+    async def reset():
+        raise AssertionError("no Bluetooth reset: the display has no power")
+
+    coordinator = SimpleNamespace(async_reset_device=reset, entry=SimpleNamespace(entry_id="b", title="Salon"),
+                                  conn=SimpleNamespace(address="AA"), text_settings={"is_on": True})
+    monkeypatch.setattr(studio_module, "_coordinator", lambda hass, entry_id=None: coordinator)
+    monkeypatch.setattr(studio_module, "ble_presence", lambda hass, c: {"seen": False, "last_seen": None})
+    switched = []
+
+    async def power_on(display, reason):
+        switched.append(display["switch"])
+        return True
+
+    frame = SimpleNamespace(power_switch="switch.prise", runner=SimpleNamespace(active_id=None),
+                            scheduler=SimpleNamespace(screen_off=False))
+    studio = SimpleNamespace(journal=SimpleNamespace(add=lambda *a, **k: None), frames={"b": frame},
+                             power=SimpleNamespace(plug_state=lambda display: "off", async_power_on=power_on))
+    studio.hass = None
+    tasks = []
+    hass = SimpleNamespace(data={DOMAIN: {"_studio": studio}},
+                           async_create_background_task=lambda coro, *a, **k: tasks.append(coro))
+    results = []
+    connection = SimpleNamespace(user=SimpleNamespace(is_admin=True), send_result=lambda _id, r: results.append(r),
+                                 send_error=lambda *a: results.append(("error",) + a[1:]))
+    studio_module.ws_reset(hass, connection, {"id": 1, "type": "idotmatrix/studio/reset"})
+    await tasks.pop()
+    assert switched == ["switch.prise"]
+    assert results == [{"powered_on": True}]
+
+
+def test_the_display_plug_is_chosen_among_switches_and_kept(monkeypatch):
+    from custom_components.idotmatrix import studio as studio_module
+    from custom_components.idotmatrix.const import DOMAIN
+
+    coordinator = SimpleNamespace(entry=SimpleNamespace(entry_id="b", title="Cadre"))
+    monkeypatch.setattr(studio_module, "_coordinator", lambda hass, entry_id=None: coordinator)
+    frame = SimpleNamespace(power_switch=None)
+    saved, logged = [], []
+    studio = SimpleNamespace(frame=lambda entry_id: frame, save_meta=lambda: saved.append(1),
+                             journal=SimpleNamespace(add=lambda kind, msg, **data: logged.append(msg)))
+    states = {
+        "switch.prise_sdb": SimpleNamespace(entity_id="switch.prise_sdb", name="Prise Salle de Bain", state="on"),
+        "switch.cadre_multiline": SimpleNamespace(entity_id="switch.cadre_multiline", name="Multiline Text", state="off"),
+    }
+    hass = SimpleNamespace(data={DOMAIN: {"_studio": studio}},
+                           states=SimpleNamespace(get=states.get, async_all=lambda domain: list(states.values())))
+    platforms = {"switch.cadre_multiline": DOMAIN, "switch.prise_sdb": "xiaomi_miot"}
+    monkeypatch.setattr(studio_module.er, "async_get", lambda hass: SimpleNamespace(
+        async_get=lambda entity_id: SimpleNamespace(platform=platforms[entity_id])))
+    results = []
+    connection = SimpleNamespace(user=SimpleNamespace(is_admin=True), send_result=lambda _id, r: results.append(r),
+                                 send_error=lambda *a: results.append(("error",) + a[1:]))
+    send = lambda **extra: studio_module.ws_power_switch(hass, connection, {"id": 1, "type": "idotmatrix/studio/power_switch", **extra})
+    send()
+    assert results[-1] == {"switch": None, "switches": [
+        {"entity_id": "switch.prise_sdb", "name": "Prise Salle de Bain", "state": "on"}]}
+    send(switch="switch.prise_sdb")
+    assert frame.power_switch == "switch.prise_sdb" and saved and results[-1]["switch"] == "switch.prise_sdb"
+    send(switch="switch.nope")
+    assert results[-1][0] == "error" and frame.power_switch == "switch.prise_sdb"
+    send(switch=None)
+    assert frame.power_switch is None
+
+
+async def test_a_display_back_on_its_plug_gets_its_routine_at_once(monkeypatch):
+    """Not at the routine's next GIF minutes later: as soon as the Pi hears it."""
+    from custom_components.idotmatrix import studio as studio_module
+
+    coordinator = SimpleNamespace(entry=SimpleNamespace(entry_id="b", title="Cadre"))
+    monkeypatch.setattr(studio_module, "_coordinators", lambda hass: [coordinator])
+    heard = iter([{"seen": False, "last_seen": 50.0}, {"seen": True, "last_seen": 90.0}, {"seen": True, "last_seen": 120.0}])
+    monkeypatch.setattr(studio_module, "ble_presence", lambda hass, c: next(heard))
+    started, logged = [], []
+    routine = {"id": "r1", "name": "Pn"}
+    runner = SimpleNamespace(routine=routine, start=started.append)
+    frame = SimpleNamespace(runner=runner, scheduler=SimpleNamespace(schedule={"enabled": True}))
+    studio = SimpleNamespace(frames={"b": frame}, journal=SimpleNamespace(add=lambda kind, msg, **k: logged.append(msg)))
+    # An advert from before the power came back (90 < 100) does not count.
+    await studio_module.resume_after_power(studio, None, "b", 100.0, wait=10, poll=0)
+    assert started == [routine]
+    assert "relancée tout de suite" in logged[0]
+
+    # No routine running: the planning applies what covers now.
+    applied = []
+    runner.routine = None
+    frame.scheduler.update = applied.append
+    monkeypatch.setattr(studio_module, "ble_presence", lambda hass, c: {"seen": True, "last_seen": 200.0})
+    await studio_module.resume_after_power(studio, None, "b", 100.0, wait=10, poll=0)
+    assert applied == [{"enabled": True}] and started == [routine]

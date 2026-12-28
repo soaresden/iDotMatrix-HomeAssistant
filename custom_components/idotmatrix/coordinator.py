@@ -1285,6 +1285,30 @@ class IDotMatrixCoordinator(DataUpdateCoordinator):
             raise HomeAssistantError("Device unavailable; check its power and Bluetooth range")
         self.async_set_updated_data({"connected": True})
 
+    async def async_reset_device(self):
+        """Unstick a panel that stopped answering, without unplugging it.
+
+        Drops the Bluetooth link first, which ends a transfer stuck waiting
+        for the panel, then sends the panel's reset (packets found by
+        8none1): it clears its receive state, so the next GIF starts clean.
+        """
+        self._suspended = False
+        self._image_signature = None
+        self._carousel_active = True  # the next single upload resends the reset
+        await self.conn.disconnect()
+        try:
+            result = await self._device_call(Common(self.conn).reset)
+        except (BleakError, ConnectionError) as err:
+            result = False
+            _LOGGER.debug("Reset failed: %s", err)
+        if result is False:
+            self.async_set_updated_data({"connected": False})
+            raise HomeAssistantError(
+                "The display does not answer over Bluetooth; switch it off and on with its button or plug"
+            )
+        self.async_set_updated_data({"connected": True})
+        return True
+
     async def async_show_color(self, color):
         """Select a solid fullscreen color for visual notifications."""
         await self._stop_modes_for_message()

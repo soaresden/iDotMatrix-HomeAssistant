@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A 4x4 pixel grid, as on the frame. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+    <path android:fillColor="#202024" android:pathData="M24,0a24,24 0,1 1,0 48a24,24 0,1 1,0 -48z" />
+    <path android:fillColor="#FF4D6D" android:pathData="M12,12h5v5h-5z M19,12h5v5h-5z M26,19h5v5h-5z M12,26h5v5h-5z" />
+    <path android:fillColor="#FFC93C" android:pathData="M26,12h5v5h-5z M33,19h3v5h-3z M19,26h5v5h-5z M26,33h5v3h-5z" />
+    <path android:fillColor="#4DD0E1" android:pathData="M33,12h3v5h-3z M12,19h5v5h-5z M19,19h5v5h-5z M33,26h3v5h-3z M12,33h5v3h-5z M19,33h5v3h-5z" />
+    <path android:fillColor="#7CFC8A" android:pathData="M26,26h5v5h-5z M33,33h3v3h-3z" />
+</vector>

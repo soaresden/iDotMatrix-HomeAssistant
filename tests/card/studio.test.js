@@ -134,6 +134,36 @@ test("five spaces: the panel opens on the Cadre screen, Images holds the gallery
   assert.equal($(".spaces button.cur").dataset.space, "images");
 });
 
+test("the Cadre screen warns when the Pi no longer hears the display over Bluetooth", async () => {
+  const { $ } = await studio({
+    "idotmatrix/studio/status": { display: "Cadre", displays: [], connected: false, screen_on: true, routine: {},
+      schedule_status: {}, ble: { seen: false, last_seen: null } },
+  }, { tab: null });
+  await wait(400);
+  assert.equal($("#halert").hidden, false);
+  assert.match($("#halert").textContent, /Cadre introuvable en Bluetooth/);
+  assert.match($("#halert").textContent, /depuis le démarrage de Home Assistant/);
+  assert.match($("#halert").textContent, /appli iDotMatrix/);
+  // Heard again: no alert.
+  const again = await studio({
+    "idotmatrix/studio/status": { display: "Cadre", displays: [], connected: true, screen_on: true, routine: {},
+      schedule_status: {}, ble: { seen: true, last_seen: Date.now() / 1000 } },
+  }, { tab: null });
+  await wait(400);
+  assert.equal(again.$("#halert").hidden, true);
+  // Not heard because its plug is off: that is what the alert says.
+  const unplugged = await studio({
+    "idotmatrix/studio/status": { display: "Cadre", displays: [], connected: false, screen_on: true,
+      routine: { active: "r1" }, schedule_status: {}, ble: { seen: false, last_seen: null },
+      power_switch: "switch.prise", plug: "off" },
+  }, { tab: null });
+  await wait(400);
+  assert.equal(unplugged.$("#halert").hidden, false);
+  assert.match(unplugged.$("#halert").textContent, /prise du cadre est éteinte/);
+  assert.match(unplugged.$("#halert").textContent, /rallumée dans la minute/);
+  assert.doesNotMatch(unplugged.$("#halert").textContent, /introuvable/);
+});
+
 test("the Cadre screen: today's slots, an ensemble started by hand, Planning again, the brightness", async () => {
   const weekday = (new Date().getDay() + 6) % 7;
   const blocks = [
@@ -733,6 +763,37 @@ test("⏭ skips to the next GIF of a routine driven by Home Assistant, not of a 
   $('[data-routine="r1"] [data-act="next"]').click();
   await wait();
   assert.equal(calls.filter((m) => m.type === "idotmatrix/studio/routine_next").length, 2);
+});
+
+test("the display's plug is picked in Réglages", async () => {
+  let current = null;
+  const { $, calls } = await studio({
+    "idotmatrix/studio/power_switch": (msg) => {
+      if ("switch" in msg) current = msg.switch;
+      return { switch: current, switches: [{ entity_id: "switch.prise_sdb", name: "Prise Salle de Bain", state: "on" }] };
+    },
+  }, { tab: "config" });
+  await wait(300);
+  const select = $("#cplug");
+  assert.deepEqual([...select.querySelectorAll("option")].map((o) => o.value), ["", "switch.prise_sdb"]);
+  select.value = "switch.prise_sdb";
+  select.dispatchEvent(new Event("change"));
+  await wait(50);
+  assert.equal(calls.findLast((m) => m.type === "idotmatrix/studio/power_switch").switch, "switch.prise_sdb");
+  assert.match($("#cpluginfo").textContent, /Relance automatique active/);
+});
+
+test("🔄 next to 🌙 and ☀️ resets the display", async () => {
+  const { $, calls } = await studio({
+    "idotmatrix/studio/status": { display: "Cadre", displays: [], connected: true, screen_on: true,
+      routine: {}, schedule_status: {} },
+  });
+  await wait(300);
+  const order = [...$('.sbtns').querySelectorAll("button")].map((b) => b.dataset.sact);
+  assert.deepEqual(order.slice(-3), ["off", "on", "reset"]);
+  $('.sacts [data-sact="reset"]').click();
+  await wait();
+  assert.equal(calls.filter((m) => m.type === "idotmatrix/studio/reset").length, 1);
 });
 
 test("no ⏭ while the display rotates its own carousel", async () => {

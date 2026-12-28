@@ -24,6 +24,7 @@ async def async_setup_entry(
         IDotMatrixClear(coordinator, entry),
         IDotMatrixDisconnect(coordinator, entry),
         IDotMatrixReconnect(coordinator, entry),
+        IDotMatrixResetDisplay(coordinator, entry),
     ])
 
 class IDotMatrixSyncTime(IDotMatrixEntity, ButtonEntity):
@@ -88,3 +89,16 @@ class IDotMatrixReconnect(IDotMatrixEntity, ButtonEntity):
 
     async def async_press(self):
         await self.coordinator.async_reconnect_device()
+
+
+class IDotMatrixResetDisplay(IDotMatrixEntity, ButtonEntity):
+    """Unstick a panel that stopped answering: drop the link, send its reset."""
+    _attr_name = "Reset display"
+    _attr_icon = "mdi:restart"
+
+    @property
+    def unique_id(self):
+        return f"{self._mac}_reset_display"
+
+    async def async_press(self):
+        await self.coordinator.async_reset_device()

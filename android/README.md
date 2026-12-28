@@ -52,3 +52,20 @@ bash android/build_apk.sh
 ```
 
 Le fichier sort dans `android/dist/PixelStudio.apk`.
+
+## Pixel Studio sur la montre (Wear OS)
+
+`wear/` : une petite appli Wear OS qui commande le cadre **par Home Assistant** (pas en Bluetooth) :
+allumer, éteindre, 🔄, luminosité, planning activé ou arrêté, routines (lancer, suivant, arrêter) et la
+galerie par dossier et par collection (★), avec l'aperçu animé et **Sur le cadre**.
+
+- Côté HA : `custom_components/idotmatrix/watch_api.py`, sous `/api/idotmatrix/watch/…`. La montre n'a pas
+  de jeton HA : elle envoie sa propre clé, dont l'empreinte SHA-256 est une ligne de
+  `/config/idotmatrix_watch_keys.txt` (supprimer la ligne coupe l'accès, sans redémarrer).
+- Compiler : `bash android/wear/build_watch_apk.sh` → `android/dist/PixelStudioWatch.apk`.
+- Installer et régler (débogage sans fil de la montre, associé une fois avec `adb pair`) :
+
+```bash
+adb install -r android/dist/PixelStudioWatch.apk
+adb shell am start -n org.idotmatrix.watch/.MainActivity --es url http://<adresse-de-home-assistant> --es key <clé>
+```

@@ -119,3 +119,16 @@ async def test_without_a_uart_chip_it_says_the_pi_must_be_unplugged(tmp_path):
     rec = recovery(hass, tmp_path / "none", log)
     assert await rec.async_recover(ADAPTER, "test") is False
     assert "débrancher" in log[0][1] and hass.config_entries.reloaded == []
+
+
+async def test_the_links_are_dropped_before_the_chip_goes_off(tmp_path, monkeypatch):
+    """A link kept across the restart looked connected and blocked the next send for good."""
+    steps = []
+    monkeypatch.setattr(bt_recovery, "power_cycle", lambda *args: steps.append("chip off and on"))
+
+    async def drop():
+        steps.append("links dropped")
+    rec = BluetoothRecovery(fake_hass(), lambda *a, **k: None, drivers=str(sysfs(tmp_path)),
+                            off_seconds=0, settle_seconds=0, drop_links=drop)
+    assert await rec.async_recover(ADAPTER, "test")
+    assert steps == ["links dropped", "chip off and on"]

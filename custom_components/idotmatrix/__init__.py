@@ -336,6 +336,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             raise HomeAssistantError("Bluetooth could not be reset; see the Pixel Studio log")
 
     hass.services.async_register(DOMAIN, "reset_bluetooth", async_reset_bluetooth, schema=vol.Schema({}))
+    async def async_reset_display(call):
+        for coordinator in list(hass.data[DOMAIN].values()):
+            if isinstance(coordinator, IDotMatrixCoordinator):
+                await coordinator.async_reset_device()
+
+    hass.services.async_register(DOMAIN, "reset_display", async_reset_display, schema=vol.Schema({}))
     hass.services.async_register(DOMAIN, "disconnect", async_disconnect, schema=vol.Schema({}))
     hass.services.async_register(DOMAIN, "reconnect", async_reconnect, schema=vol.Schema({}))
 

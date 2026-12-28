@@ -318,6 +318,7 @@ def _scripted_device(manager, statuses, *, lossy_from=None, failing_from=None, f
     """
     handler = {}
     manager.client = fake_client(**client)
+    manager._force_reconnect = AsyncMock()  # a silent display is reached over a new link
     manager.client.start_notify = AsyncMock(side_effect=lambda uuid, cb: handler.__setitem__("cb", cb))
     manager.client.stop_notify = AsyncMock()
     sent = []
@@ -450,6 +451,66 @@ async def test_cancelled_fast_transfer_is_not_resent(manager):
     with pytest.raises(TransferRejectedError, match="cancelled"):
         await manager.send_transfer([b"a", b"b"], timeout=0.05)
     assert sent == [(b"a", False)]
+
+
+@pytest.mark.asyncio
+async def test_a_silent_display_is_reached_again_over_a_new_link(manager):
+    """After the Pi's chip restarted, the old link looks connected but is dead."""
+    from custom_components.idotmatrix.client.connectionManager import TRANSFER_DONE, TRANSFER_NEXT
+    statuses = [TRANSFER_NEXT, TRANSFER_DONE]
+    sent = _scripted_device(manager, statuses, lossy_from=0)
+
+    async def reconnect():
+        fresh = _scripted_device(manager, statuses)
+        sent.append("new link")
+        manager.fresh = fresh
+    manager._force_reconnect = reconnect
+    assert await manager.send_transfer([b"a", b"b"], timeout=0.05) is True
+    assert sent == [(b"a", False), "new link"]
+    assert manager.fresh == [(b"a", False), (b"b", False)]
+
+
+@pytest.mark.asyncio
+async def test_a_damaged_packet_keeps_the_link(manager):
+    from custom_components.idotmatrix.client.connectionManager import TRANSFER_DONE, TRANSFER_INVALID
+    _scripted_device(manager, [TRANSFER_DONE], fast_status=TRANSFER_INVALID)
+    assert await manager.send_transfer([b"a"], timeout=0.05) is True
+    manager._force_reconnect.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_request_the_bluetooth_stack_never_answers_ends_the_transfer(manager, monkeypatch):
+    """It used to hold the display until Home Assistant restarted."""
+    from custom_components.idotmatrix.client.connectionManager import LinkStuckError
+    monkeypatch.setattr(ConnectionManager, "REQUEST_TIMEOUT", 0.05)
+    _scripted_device(manager, [])
+    client = manager.client
+
+    async def stuck(*_args, **_kwargs):
+        while True:  # does not even give up when cancelled
+            try:
+                await asyncio.sleep(0.3)
+                return
+            except asyncio.CancelledError:
+                pass
+    client.start_notify = stuck
+    client.disconnect = stuck
+    with pytest.raises(LinkStuckError, match="notifications"):
+        await asyncio.wait_for(manager.send_transfer([b"a"], timeout=0.05), 1)
+    # The next send opens a new link instead of reusing that one.
+    assert manager.client is None
+
+
+@pytest.mark.asyncio
+async def test_dropping_the_links_forgets_every_client(monkeypatch):
+    monkeypatch.setattr(ConnectionManager, "_instances", {})
+    first = ConnectionManager.for_address("AA:AA:AA:AA:AA:AA")
+    second = ConnectionManager.for_address("BB:BB:BB:BB:BB:BB")
+    old = first.client = fake_client()
+    old.disconnect = AsyncMock()
+    await ConnectionManager.drop_links()
+    old.disconnect.assert_awaited_once()
+    assert first.client is None and second.client is None
 
 
 def test_each_display_gets_its_own_manager(monkeypatch):
